@@ -374,7 +374,7 @@ On **Linux**, `host.docker.internal` doesn't exist and the addon only listens on
 }
 ```
 
-To enable [safe mode](#safe-mode) in the container, add `"-e", "BLENDER_MCP_SAFE_MODE=1"` to `args`.
+[Safe mode](#safe-mode) is on in the container too. To turn it off, add `"-e", "BLENDER_MCP_SAFE_MODE=0"` to `args`.
 
 ### Environment Variables
 
@@ -384,7 +384,7 @@ The following environment variables can be used to configure the Blender connect
 |---|---|---|
 | `BLENDER_HOST` | `localhost` | Host address for Blender socket server |
 | `BLENDER_PORT` | `9876` | Port number for Blender socket server |
-| `BLENDER_MCP_SAFE_MODE` | off | Set to `1` to validate scripts before they run in Blender (see below) |
+| `BLENDER_MCP_SAFE_MODE` | on | Checks scripts before they run in Blender. Set to `0` to turn that off ([see below](#safe-mode)) |
 | `BLENDER_MCP_APPS` | auto | Set to `1` to force the inline viewport app on for clients that support MCP Apps without advertising it (the Codex plugin sets this) |
 | `BLENDER_MCP_OPENAI_FORMS` | auto | Set to `1` to force the thumbnail asset pickers on (the Codex plugin sets this) |
 
@@ -424,7 +424,21 @@ Each instance needs its own port set in the Blender addon panel to match.
 
 #### Safe mode
 
-By default, the AI can run any Python code in Blender. Set `BLENDER_MCP_SAFE_MODE=1` to check every script before it runs and block risky code — things like reading or writing files directly, running other programs, accessing the network, or installing code that keeps running after the script ends. Normal Blender work (modeling, materials, rendering, saving, import/export) still works. Blocked scripts are sent back to the AI with the reason, so it can try again with a corrected version.
+Every script the AI sends is checked before it runs in Blender. Only what is on a fixed list may run. Anything else goes back to the AI with the reason, so it can try again.
+
+- **Still works:** modeling, materials, animation, rendering, saving, import and export, loading images, sounds and fonts, making and listing folders, and simple Python modules such as `math`, `random` and `json`.
+- **Refused:** other modules (`subprocess`, `requests`, `numpy`), starting programs, files Blender doesn't work with, hidden folders, Blender's own settings folders, the clipboard, add-ons, data from other `.blend` files, and code that keeps running after the script ends (handlers, timers, drivers, classes). Rigify is refused too, because it runs Python stored in the file. The AI then builds a skeleton bone by bone.
+- **Opening a `.blend` file** only works with `use_scripts=False`, which keeps the scripts inside that file switched off.
+- **Rendering** is refused while the open file holds code that rendering would run: Freestyle scripts or Open Shading Language. When the AI wants to look at the scene, it gets the plain viewport instead. Blender may still run such shader code by itself to draw a preview, so only open files you trust.
+- **Rendering, exporting and saving images** also look at the paths stored in the open file. They are refused if one leads somewhere a script may not write, such as a hidden folder. The same goes for a stereo image if Blender would write one file for each of its views, because the names of those files come from the image. Blender makes up some file names itself, such as those of the frames in an animation. If the folder already holds a link with such a name, Blender writes to the place the link leads to.
+
+Safe mode lowers the risk of the AI being tricked into running a harmful script. It isn't a sandbox: an allowed script can still delete everything in your scene, see the names of files in your folders, or read and overwrite images, models and other files that Blender works with. It doesn't check what your other addons do.
+
+If you need something it refuses, you can turn it off: add this to the MCP server's settings, next to `command` and `args`, and restart the AI app. The AI can then run any Python code on your computer, so only do this for work with files and assets you trust.
+
+```json
+"env": { "BLENDER_MCP_SAFE_MODE": "0" }
+```
 
 ---
 
@@ -913,6 +927,7 @@ requires your own fal.ai API key. The trial key button is hidden in fal.ai mode.
 |---|---|
 | **Connection issues** | Make sure the Blender addon server is running, and the MCP server is configured on Claude. **Do not** run the `uvx` command in the terminal. Sometimes the first command won't go through, but after that it starts working. |
 | **Windows: OS error 4551 / Code Integrity blocks `mcp-for-blender.exe`** | Smart App Control blocks the unsigned launcher. Run it with `py -P -m blender_mcp` instead; see [Install without uv](#install-without-uv). |
+| **"Rejected by safe mode"** | The AI's script used something that [safe mode](#safe-mode) refuses. The AI usually finds another way by itself. If it can't, that section says how to turn safe mode off. |
 | **Timeout errors** | Try simplifying your requests or breaking them into smaller steps. |
 | **Blender freezes during a Poly Haven download** | Assets are downloaded on Blender's main thread, so the UI stops responding until the transfer finishes. File size grows roughly fourfold per resolution step, so ask for 1k or 2k unless the asset is held close to camera. |
 | **Poly Pizza download fails with a Cloudflare challenge** | `static.poly.pizza` is behind bot protection and blocks datacenter, VPN and cloud IPs. Your API key is fine - the CDN never sees it. Retry from a normal connection, or download the `.glb` by hand and use **File → Import → glTF 2.0**. |
@@ -942,7 +957,7 @@ internet. An SSH tunnel to the default `localhost` listener is a safer alternati
 
 ## Limitations & Security Considerations
 
-> **Warning:** The `execute_blender_code` tool allows running arbitrary Python code in Blender, which can be powerful but potentially dangerous. Use with caution in production environments. **ALWAYS save your work before using it.**
+> **Warning:** The `execute_blender_code` tool runs Python code in Blender. [Safe mode](#safe-mode) refuses the most dangerous kinds, but a script can still delete everything in your scene. With safe mode off, it can do anything your user account can. **ALWAYS save your work before using it.**
 
 - Poly Haven requires downloading models, textures, and HDRI images. If you do not want to use it, please turn it off in the checkbox in Blender.
 - Complex operations might need to be broken down into smaller steps.

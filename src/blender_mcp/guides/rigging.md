@@ -1,6 +1,6 @@
 ---
 title: Rigging
-summary: Armatures from Python, Rigify for characters, skinning with automatic weights and how to fix it, and verifying deformation.
+summary: Armatures from Python, skeletons for characters (by hand or with Rigify), skinning with automatic weights and how to fix it, and verifying deformation.
 ---
 
 # Rigging
@@ -13,7 +13,22 @@ summary: Armatures from Python, Rigify for characters, skinning with automatic w
   are often many disconnected islands, which makes automatic weights fail.
 - Characters rig best in A-pose or T-pose with a bit of bend at elbows and knees.
 
-## Humanoids: Rigify
+## Humanoids
+
+Safe mode (on by default) refuses Rigify, because Rigify runs Python stored in the file. Build the
+skeleton from single bones then, as in the next section, with each bone at the mesh's joints:
+
+- `hips` > `spine` > `chest` > `neck` > `head`
+- `chest` > `shoulder.L` > `upper_arm.L` > `forearm.L` > `hand.L`
+- `hips` > `thigh.L` > `shin.L` > `foot.L` > `toe.L`
+
+Make only the left side (`.L`, at +X when the character faces -Y). Then mirror it, still in edit
+mode: `bpy.ops.armature.select_all(action="SELECT")`, `bpy.ops.armature.symmetrize()`. Check against
+the mesh with `look(mode="angles", shading="xray", views=["front","right"])`.
+
+### Rigify, with safe mode off
+
+It adds controls for animators, such as IK limbs and fingers.
 
 ```python
 import addon_utils
@@ -28,7 +43,7 @@ metarig = bpy.context.active_object
    (or `RIG-<name>`).
 3. Skin to the generated rig, not the metarig.
 
-## Simple or non-humanoid rigs
+## Rigs from single bones
 
 Build bones directly in edit mode:
 
@@ -66,7 +81,8 @@ If Blender reports "Bone Heat Weighting: failed to find solution for one or more
 bones with no vertex group — both should be zero for a skinned character. Then pose it and look:
 
 ```python
-pb = rig.pose.bones["upper_arm_fk.L"]; pb.rotation_mode = "XYZ"; pb.rotation_euler.x = 1.2
+pb = rig.pose.bones["upper_arm.L"]   # "upper_arm_fk.L" with Rigify
+pb.rotation_mode = "XYZ"; pb.rotation_euler.x = 1.2
 ```
 
 `look(mode="angles", target=["Body"])` and check elbows, shoulders, knees and hips for collapsing

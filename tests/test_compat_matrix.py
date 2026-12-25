@@ -119,6 +119,14 @@ def _protocol(source: str) -> int | None:
     return int(match.group(1)) if match else None
 
 
+def _own_script(code: str) -> str:
+    """The script itself: safe mode puts its guard in front, and sends the script as text."""
+    for node in ast.walk(ast.parse(code)):
+        if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "compile":
+            return node.args[0].value
+    return code
+
+
 class HistoricalAddon:
     """Answers like the addon at one commit: unknown commands fail the same way,
     and execute_code returns printed output only if that addon did."""
@@ -161,7 +169,7 @@ class HistoricalAddon:
     def _execute(self, code):
         if not self.returns_output:
             return {"executed": True}
-        literal = re.search(r"^ARGS = _json\.loads\((.*)\)$", code, re.M)
+        literal = re.search(r"^ARGS = _json\.loads\((.*)\)$", _own_script(code), re.M)
         if not literal:
             return {"executed": True, "result": ""}
         args = json.loads(json.loads(literal.group(1)))
@@ -214,6 +222,8 @@ def test_look_always_shows_something_or_says_how_to_fix_it(addon, mode):
         assert result.isError and "install-addon" in _text(result)
     if mode != "viewport" and not addon.returns_output and can_see:
         assert "plain viewport" in _text(result)
+    if addon.returns_output:
+        assert "plain viewport" not in _text(result)
 
 
 def test_scene_info_always_answers(addon):

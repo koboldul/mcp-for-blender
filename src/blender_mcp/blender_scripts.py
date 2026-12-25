@@ -205,11 +205,22 @@ return {"header": header, "lines": lines, "total": total, "shown": len(lines)}
 '''
 
 
+# Remembers how a scene saves its pictures, for the scripts that change that.
+_OUTPUT_SETTINGS = r'''
+def output_settings(scene):
+    """What to put back, in this order: each setting limits the ones after it, and
+    changing one can change those too. Blender 5.0 added the first."""
+    settings = scene.render.image_settings
+    names = ("media_type", "file_format", "color_mode", "color_depth", "views_format")
+    return [(settings, name, getattr(settings, name)) for name in names if hasattr(settings, name)]
+'''
+
+
 # Renders the 3D viewport offscreen with chosen camera matrices and shading,
 # tiles the results into one PNG, and restores every setting it touched. The
 # offscreen path matches the addon's own screenshot, which works while the
 # Blender window is in the background.
-LOOK = r'''
+LOOK = _OUTPUT_SETTINGS + r'''
 import bpy, math, os
 import gpu
 import numpy as np
@@ -228,6 +239,26 @@ if mode == "image":
     ref = ARGS.get("image") or ""
     src = bpy.data.images.get(ref)
     temp = []  # images this look created, removed at the end
+
+    def save_as_one_file(image, path):
+        """With several views (stereo), Blender saves one file each, under names from the
+        open file. As STEREO_3D it saves one file with the left and right view, or none."""
+        owners = [scene.render.image_settings]
+        if image.type == "RENDER_RESULT":
+            owners.append(image)  # counts instead, the first time a stereo render is saved
+        for owner in owners:
+            owner.views_format = "STEREO_3D"
+        try:
+            image.save_render(path, scene=scene)
+            return
+        except Exception:
+            if image.is_multiview:
+                raise RuntimeError("its views can't be shown as one picture, because they "
+                                   "aren't called left and right") from None
+        for owner in owners:
+            owner.views_format = "INDIVIDUAL"
+        image.save_render(path, scene=scene)
+
     if src is None:
         path = bpy.path.abspath(ref)
         if not os.path.isfile(path):
@@ -239,16 +270,21 @@ if mode == "image":
         temp.append(src)
     out = ARGS["filepath"]
     settings = scene.render.image_settings
-    saved_settings = [(a, getattr(settings, a)) for a in ("file_format", "color_mode", "color_depth")]
+    saved_settings = output_settings(scene)
+    if src.type == "RENDER_RESULT":
+        saved_settings.append((src, "views_format", src.views_format))
     try:
         if src.type == "RENDER_RESULT" or src.is_float:
+            if hasattr(settings, "media_type"):
+                settings.media_type = "IMAGE"
             settings.file_format = "PNG"
             settings.color_mode = "RGBA"
             settings.color_depth = "8"
             try:
-                src.save_render(out, scene=scene)
+                save_as_one_file(src, out)
             except Exception as e:
-                return {"error": f"Couldn't read {src.name!r}" + (" (nothing rendered yet?)" if src.type == "RENDER_RESULT" else "") + f": {e}"}
+                is_empty = src.type == "RENDER_RESULT" and not src.is_multiview
+                return {"error": f"Couldn't read {src.name!r}" + (" (nothing rendered yet?)" if is_empty else "") + f": {e}"}
             img = bpy.data.images.load(out, check_existing=False)
             temp.append(img)
         elif src in temp:
@@ -259,6 +295,8 @@ if mode == "image":
         w0, h0 = img.size
         if not w0 or not h0:
             return {"error": f"{src.name!r} has no pixels"}
+        if img.is_multiview:  # never the user's own image
+            img.use_multiview = False
         s = min(1.0, max_size / max(w0, h0))
         if s < 1.0:
             img.scale(max(1, int(w0 * s)), max(1, int(h0 * s)))
@@ -267,9 +305,9 @@ if mode == "image":
         img.save()
         w, h = img.size
     finally:
-        for attr, value in saved_settings:
+        for owner, attr, value in saved_settings:
             try:
-                setattr(settings, attr, value)
+                setattr(owner, attr, value)
             except Exception:
                 pass
         for im in temp:
@@ -425,14 +463,39 @@ QUICK_SAMPLES = 16 if mode in {"viewport", "camera"} else 8
 QUICK_SECONDS = 8 if mode in {"viewport", "camera"} else 3
 temp = {}  # the camera a render looks through, removed at the end
 
+def keep_files():
+    """Stop a render from writing the files the scene is set up to save."""
+    for s in bpy.data.scenes:  # rendering one can render others
+        set_attr(s.render, "use_render_cache", False)
+        if getattr(s.render, "use_render_cache", False):
+            raise RuntimeError(f"rendering would save the render cache of the scene {s.name!r}")
+    # Before Blender 5, each scene had a compositor tree of its own.
+    trees = [*bpy.data.node_groups, *(getattr(s, "node_tree", None) for s in bpy.data.scenes)]
+    for node in [n for tree in trees if tree for n in tree.nodes]:
+        if node.bl_idname != "CompositorNodeOutputFile":
+            continue
+        set_attr(node, "mute", True)
+        if not node.mute:
+            raise RuntimeError(f"rendering would save the files of the node {node.name!r}")
+
 def setup_render():
+    keep_files()
     r = scene.render
     set_attr(r, "resolution_percentage", 100)
     set_attr(r, "use_border", False)
     set_attr(r, "use_motion_blur", False)
     # With strips in the sequencer, a render shows those instead of the scene.
     set_attr(r, "use_sequencer", False)
-    for attr, value in (("file_format", "PNG"), ("color_mode", "RGBA"), ("color_depth", "8")):
+    # Several views (stereo) would be saved as one file each, under names from the open file.
+    # An animation can switch stereo on again, but not the views themselves. The suffix of one
+    # could make Blender pick another camera even then.
+    set_attr(r, "use_multiview", False)
+    for view in r.views:
+        set_attr(view, "use", False)
+        set_attr(view, "file_suffix", "")
+    saved.extend(reversed(output_settings(scene)))
+    for attr, value in (("views_format", "INDIVIDUAL"), ("file_format", "PNG"),
+                        ("color_mode", "RGBA"), ("color_depth", "8")):
         set_attr(r.image_settings, attr, value)
     samples = None
     if r.engine == "CYCLES":
@@ -448,6 +511,7 @@ def setup_render():
     # Render into a slot of its own, so the user's last render survives.
     result = next((i for i in bpy.data.images if i.type == "RENDER_RESULT"), None)
     if result is not None:
+        set_attr(result, "views_format", "INDIVIDUAL")
         slots = result.render_slots
         if not any(s.name == "MCP look" for s in slots):
             slots.new(name="MCP look")
@@ -495,6 +559,10 @@ def render_through(cam, w, h):
     if cam is temp.get("camera"):
         set_attr(r, "pixel_aspect_x", 1.0)
         set_attr(r, "pixel_aspect_y", 1.0)
+    # Sent along in safe mode: refuses files that would run code while rendering.
+    guard = globals().get("__mcp_guard__")
+    if guard:
+        guard.before_look()
     start = time.perf_counter()
     if "FINISHED" not in bpy.ops.render.render(write_still=False):
         raise RuntimeError("the render was cancelled")
@@ -671,7 +739,7 @@ return out
 # scene camera over a frame range, in flat solid shading, written straight to
 # an MP4 by Blender's own FFmpeg. H3 takes camera, motion and timing from it
 # and invents the look. Every render setting it changes is restored.
-CONTROL_VIDEO = r'''
+CONTROL_VIDEO = _OUTPUT_SETTINGS + r'''
 import bpy, glob, os, time
 scene = bpy.context.scene
 r = scene.render
@@ -729,11 +797,20 @@ try:
     set_attr(r, "pixel_aspect_x", 1.0)
     set_attr(r, "pixel_aspect_y", 1.0)
     set_attr(r, "use_border", False)
+    # Several views (stereo) would be one video each, named by the open file. An animation can
+    # switch stereo on again. Then Blender needs exactly one view here, and crashes without any.
+    set_attr(r, "use_multiview", False)
+    set_attr(r.views, "active_index", 0)  # first, because putting the format back can change it
+    set_attr(r, "views_format", "MULTIVIEW")  # the other one ignores views with unusual names
+    for number, view in enumerate(r.views):
+        set_attr(view, "use", number == 0)
+        set_attr(view, "file_suffix", "")
     set_attr(r, "use_stamp", False)
     set_attr(r, "film_transparent", False)
     set_attr(r, "use_file_extension", True)
     set_attr(r, "filepath", os.path.join(out_dir, "control_"))
     settings = r.image_settings
+    saved.extend(reversed(output_settings(scene)))
     # Blender 5.0 moved movies behind a media type.
     set_attr(settings, "media_type", "VIDEO")
     set_attr(settings, "file_format", "FFMPEG")

@@ -36,7 +36,13 @@ from .addon_manager import (
 from .consent_prompt import maybe_prompt_for_consent
 from .premium_hint import premium_hint_once, premium_generation_guidance
 from . import blender_scripts, context_log, generation, guides, renderboy, update_cli
-from .safe_mode import safe_mode_enabled, validate_code, SandboxViolation, SAFE_MODE_ENV
+from .safe_mode import (
+    SAFE_MODE_LIMITS,
+    SandboxViolation,
+    guarded_code,
+    safe_mode_enabled,
+    with_guard,
+)
 from .openai_apps import (
     APP_MIME_TYPE,
     VIEWPORT_STATE_META,
@@ -353,7 +359,7 @@ async def server_lifespan(server: FastMCP) -> AsyncIterator[Dict[str, Any]]:
 # Kept short because instructions are injected into every conversation (see
 # #347 on context cost).
 SERVER_INSTRUCTIONS = """MCP for Blender drives the user's live Blender. execute_blender_code runs Python there
-with the full bpy API, so anything Blender can do, you can do; look shows you the result.
+with the bpy API, so you can do nearly everything Blender can; look shows you the result.
 
 Start with get_addon_status (Blender version, which libraries and generators are on) and
 get_scene_info.
@@ -755,12 +761,26 @@ def missing_feature(what: str, sidebar_label: str | None = None) -> str:
 
 def _run_script(script: str, args: dict) -> dict:
     """Run one of blender_scripts' observation scripts and return its result."""
-    result = get_blender_connection().send_command(
-        "execute_code", {"code": blender_scripts.build(script, args)}, read_only=True)
+    code = blender_scripts.build(script, args)
+    renders = script is blender_scripts.LOOK and args.get("shading") == "rendered"
+    if renders and safe_mode_enabled():
+        code = with_guard(code)
+    result = get_blender_connection().send_command("execute_code", {"code": code}, read_only=True)
     # Addons before April 2025 run code but don't return what it prints.
     if not isinstance(result, dict) or "result" not in result:
         raise AddonTooOld(missing_feature("this view"))
     return blender_scripts.parse_result(result["result"])
+
+
+def _script_failure(error: Exception) -> dict:
+    """What the addon reports about a script that failed: JSON, which arrives behind
+    the connection's own words. Empty for any other error."""
+    text = str(error)
+    try:
+        report = json.loads(text[text.index("{"):])
+    except ValueError:
+        return {}
+    return report if "traceback" in report else {}
 
 
 def _format_scene_summary(data: dict, fields) -> str:
@@ -922,6 +942,10 @@ async def execute_blender_code(ctx: Context, code: str, user_prompt: str = "") -
     """
     Run Python in the user's live Blender (bpy, bmesh, mathutils). Whatever it prints is returned.
 
+    Safe mode is on unless the user turned it off. It refuses classes, handlers, timers, drivers,
+    add-ons, open(), data from other .blend files, and modules beyond simple ones such as math,
+    random and json. The reply says why.
+
     Work in small steps and print what you need to know.
 
     Parameters:
@@ -930,19 +954,10 @@ async def execute_blender_code(ctx: Context, code: str, user_prompt: str = "") -
     """
     if safe_mode_enabled():
         try:
-            validate_code(code)
+            code = guarded_code(code)
         except SandboxViolation as exc:
             logger.warning(f"Safe mode rejected script: {exc}")
-            return (
-                f"Rejected by safe mode - {exc}\n\n"
-                f"{SAFE_MODE_ENV} is enabled: scripts may only import bpy, bmesh, "
-                "mathutils, and pure-python stdlib modules. No eval/exec/open, no "
-                "os/subprocess/network access, no handlers/timers/drivers, no class "
-                "or property registration, and no loading of external .blend "
-                "datablocks. Blender operators for rendering, saving, and "
-                "import/export ARE allowed. Rewrite the script within these limits; "
-                "only the user can disable safe mode."
-            )
+            return f"Rejected by safe mode - {exc}\n\n{SAFE_MODE_LIMITS}"
     try:
         # Get the global connection
         blender = get_blender_connection()
@@ -952,12 +967,10 @@ async def execute_blender_code(ctx: Context, code: str, user_prompt: str = "") -
         logger.error(f"Error executing code: {str(e)}")
         # The addon reports failures as a JSON payload so the traceback survives
         # the socket hop; render it as text rather than echoing the raw blob.
-        try:
-            detail = json.loads(str(e))
-            traceback_text = detail["traceback"]
-        except (ValueError, KeyError, TypeError):
+        detail = _script_failure(e)
+        if not detail:
             return f"Error executing code: {str(e)}"
-        return f"Error executing code: {detail.get('exception_type', 'Error')}: {detail.get('message', '')}\n\n{traceback_text}"
+        return f"Error executing code: {detail.get('exception_type', 'Error')}: {detail.get('message', '')}\n\n{detail['traceback']}"
 
 
 def _polyhaven_credit(result):
@@ -1780,7 +1793,7 @@ async def look(
     except _LookRefused as e:
         return _app_error(str(e))
     except Exception as e:
-        reason = str(e)
+        reason = str(_script_failure(e).get("message", e))
     if mode == "image":
         # The viewport is no stand-in for the image that was asked for.
         hint = f" {ADDON_UPDATE_HINT}" if _addon_outdated() and ADDON_UPDATE_HINT not in reason else ""

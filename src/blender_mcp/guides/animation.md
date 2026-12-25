@@ -50,8 +50,8 @@ mechanical motion, `"CONSTANT"` for stepped/blocking.
 - Arcs: limbs and thrown objects travel on curves, not straight lines.
 - Loops: make the first and last key identical and add a Cycles modifier
   (`fc.modifiers.new("CYCLES")`), or set the frame range to exclude the duplicate last frame.
-- Procedural motion: drivers (`obj.driver_add("rotation_euler", 2).driver.expression = "frame * 0.1"`)
-  or noise modifiers on fcurves. Safe mode may block drivers; keyframes always work.
+- Procedural motion: noise modifiers on fcurves, or keyframes from a loop. Safe mode (on by default)
+  refuses drivers; with it off: `obj.driver_add("rotation_euler", 2).driver.expression = "frame * 0.1"`.
 
 ## Organizing
 
