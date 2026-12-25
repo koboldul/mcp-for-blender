@@ -32,6 +32,12 @@ class _ScriptedSocket:
         self._chunks = list(chunks)
         self.sent = []
 
+    def getsockname(self):
+        return ("127.0.0.1", 9876)
+
+    def getpeername(self):
+        return ("127.0.0.1", 50000)
+
     def settimeout(self, timeout):
         pass
 
@@ -49,6 +55,7 @@ class _ScriptedSocket:
 
 def _make_server():
     server = BlenderMCPServer(port=0)
+    server.allow_older_servers = True  # The scripted clients don't log in.
     server.execute_command = lambda command: {"status": "success", "result": {}}
     return server
 

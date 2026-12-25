@@ -81,6 +81,12 @@ def test_commands_can_be_pasted_when_the_folder_has_a_space(monkeypatch, platfor
     assert launch.shell_command("install-addon") == line
 
 
+def test_the_addon_sends_people_to_this_copy():
+    addon = (REPO_ROOT / "addon.py").read_text(encoding="utf-8")
+    command = re.search(r'LOGIN_SETUP_COMMAND = \(\s*"([^"]+)"', addon).group(1)
+    assert f"```bash\n{command}\n```" in (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+
+
 def test_no_message_sends_people_to_another_copy():
     assert launch.INSTALL_ADDON in server.ADDON_UPDATE_HINT
     package = Path(launch.__file__).parent

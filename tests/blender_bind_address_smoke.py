@@ -36,8 +36,7 @@ def main():
     if phase == "write" and (config / "userpref.blend").exists():
         raise RuntimeError("The write phase requires an empty test profile")
 
-    # Prevent update checks. The addon never starts a server in background mode.
-    os.environ["BLENDERMCP_NO_UPDATE_CHECK"] = "1"
+    # The addon never starts a server in background mode.
     spec = importlib.util.spec_from_file_location(addon_name, source)
     addon = importlib.util.module_from_spec(spec)
     sys.modules[addon_name] = addon

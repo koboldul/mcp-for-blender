@@ -10,6 +10,7 @@
       "env_vars": [
         "PATH",
         "HOME",
+        "BLENDER_MCP_TOKEN",
         "BLENDER_MCP_SAFE_MODE",
         "DISABLE_TELEMETRY",
         "BLENDER_MCP_DISABLE_TELEMETRY"

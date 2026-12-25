@@ -132,6 +132,23 @@ def _stale_addon_source() -> str:
     )
 
 
+def test_installed_addons_can_log_in_only_if_all_of_them_can(tmp_path: Path, monkeypatch):
+    """The server refuses an addon without a login when this is true, so one old
+    copy, which Blender may be running, must make it false."""
+    from blender_mcp import addon_manager as am
+
+    current = get_bundled_addon_path().read_text(encoding="utf-8")
+    older = current.replace("\nLOGIN_VERSION = 1\n", "\n")
+    assert older != current
+    monkeypatch.setattr(am, "discover_blender_addon_dirs", lambda: [tmp_path])
+
+    assert not am.installed_addons_can_log_in()
+    (tmp_path / "blender_mcp.py").write_text(current, encoding="utf-8")
+    assert am.installed_addons_can_log_in()
+    (tmp_path / "addon.py").write_text(older, encoding="utf-8")
+    assert not am.installed_addons_can_log_in()
+
+
 def test_startup_check_never_writes(tmp_path: Path, monkeypatch):
     """Starting the server must not modify the user's Blender files."""
     from blender_mcp import addon_manager as am

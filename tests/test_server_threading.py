@@ -14,12 +14,13 @@ from __future__ import annotations
 
 import ast
 import json
+import select
 import socket
 import sys
 import threading
 import time
 import types
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 
 from conftest import ROOT_ADDON
 
@@ -35,25 +36,35 @@ class _NullEditRecorder:
         yield
 
 
+# What BlenderMCPServer uses from the rest of addon.py: the login, and a few
+# helpers for execute_code.
+_HELPERS = {
+    "_FACTORY_RESET_RE", "FACTORY_RESET_MESSAGE", "_script_context",
+    "LOGIN_TIMEOUT", "LOGIN_MESSAGE_LIMIT", "LOGIN_WAITING_LIMIT", "LOGIN_SHORTEST_SECRET",
+    "LOGIN_SETUP_COMMAND", "OLDER_SERVER_MESSAGE", "OLDER_SERVER_SWITCH", "_INCOMPLETE",
+    "LoginRefused", "LoginFileError", "ClientLogin",
+    "_login_file", "session_key_path", "password_path", "_read_secret", "read_password",
+    "_write_secret", "_replace_file", "login_proof", "_is_login", "_parse_message",
+    "_hang_up", "_on_this_computer",
+}
+
+
 def _load_server_class():
     """Compile BlenderMCPServer from addon.py against stub modules."""
     source = ROOT_ADDON.read_text(encoding="utf-8")
     tree = ast.parse(source)
 
-    # execute_code also uses a few module-level helpers next to the class.
-    helpers = {"_FACTORY_RESET_RE", "FACTORY_RESET_MESSAGE", "_script_context"}
-
     def _wanted(node):
         if isinstance(node, ast.ClassDef):
-            return node.name == "BlenderMCPServer"
+            return node.name == "BlenderMCPServer" or node.name in _HELPERS
         if isinstance(node, ast.FunctionDef):
-            return node.name in helpers
+            return node.name in _HELPERS
         if isinstance(node, ast.Assign):
-            return any(getattr(t, "id", None) in helpers for t in node.targets)
+            return any(getattr(t, "id", None) in _HELPERS for t in node.targets)
         return False
 
     body = [node for node in tree.body if _wanted(node)]
-    assert {getattr(n, "name", None) or n.targets[0].id for n in body} == helpers | {
+    assert {getattr(n, "name", None) or n.targets[0].id for n in body} == _HELPERS | {
         "BlenderMCPServer"
     }, "BlenderMCPServer or its helpers not found in addon.py"
 
@@ -88,7 +99,7 @@ def _load_server_class():
     namespace = {
         "bpy": bpy,
         "socket": socket,
-        "select": __import__("select"),
+        "select": select,
         "threading": threading,
         "json": json,
         "time": time,
@@ -100,6 +111,16 @@ def _load_server_class():
         "queue": __import__("queue"),
         "traceback": __import__("traceback"),
         "os": __import__("os"),
+        "osp": __import__("os.path").path,
+        "tempfile": __import__("tempfile"),
+        "secrets": __import__("secrets"),
+        "hmac": __import__("hmac"),
+        "hashlib": __import__("hashlib"),
+        "ipaddress": __import__("ipaddress"),
+        # These tests are about threads and sockets, so their clients skip the
+        # login, as servers that are too old for it do. test_login.py covers it.
+        "addon_setting": lambda name, default=None: True if name == "allow_older_servers" else default,
+        "_premium_tag_redraw": lambda: None,
         "get_blendermcp_addon_preferences": lambda context=None: None,
         "RODIN_FREE_TRIAL_KEY": "vibecoding",
         # start()/stop() drive the edit-capture handlers, which live at module
@@ -279,6 +300,124 @@ def test_live_client_is_not_mistaken_for_gone():
             _wait_until_queued(server, 1)
             _command, queued_client = server.command_queue.queue[0]
             assert server._client_gone(queued_client) is False
+    finally:
+        server.stop()
+
+
+def _ask(server, client, command_type):
+    """Send a command and let Blender's main thread run it."""
+    client.sendall(json.dumps({"type": command_type}).encode())
+    _wait_until_queued(server, 1)
+    server._drain_command_queue()
+
+
+def _read(client, size):
+    data = bytearray()
+    while len(data) < size:
+        piece = client.recv(size - len(data))
+        assert piece, f"cut off after {len(data)} of {size} bytes"
+        data += piece
+    return bytes(data)
+
+
+def _answer_with(server, **texts):
+    """Answer each type of command with its text. Returns the answers as sent."""
+    answers = {name: {"status": "success", "result": text} for name, text in texts.items()}
+    server.execute_command = lambda command: answers[command["type"]]
+    return {name: json.dumps(answer).encode() for name, answer in answers.items()}
+
+
+# More than the system keeps for a client that isn't reading.
+LONG = "x" * 20_000_000
+
+
+def test_long_answer_reaches_a_slow_reader_while_others_are_served():
+    """It used to be cut off when the client took longer than a second."""
+    server = _make_server()
+    answers = _answer_with(server, long=LONG, short="")
+    server.start()
+    try:
+        with (socket.create_connection(("localhost", server.port), timeout=5) as slow,
+              socket.create_connection(("localhost", server.port), timeout=5) as other):
+            _ask(server, slow, "long")
+            time.sleep(1.2)
+            _ask(server, other, "short")
+
+            assert _read(other, len(answers["short"])) == answers["short"]
+            assert _read(slow, len(answers["long"])) == answers["long"]
+    finally:
+        server.stop()
+
+
+def test_answers_stay_whole_and_in_order_for_a_slow_reader():
+    """Some come while it isn't reading at all, the others while it reads."""
+    server = _make_server()
+    texts = {f"answer{number}": f"{number} " * 200_000 for number in range(40)}
+    everything = b"".join(_answer_with(server, **texts).values())
+    received = []
+    server.start()
+    try:
+        with socket.create_connection(("localhost", server.port), timeout=5) as client:
+            reader = threading.Thread(target=lambda: received.append(_read(client, len(everything))))
+            for name in texts:
+                if name == "answer20":
+                    reader.start()
+                _ask(server, client, name)
+            reader.join(10)
+
+        in_order = received == [everything]
+        assert in_order
+    finally:
+        server.stop()
+
+
+def test_answer_waits_until_the_one_before_it_is_out():
+    server = _make_server()
+    answers = _answer_with(server, next="next")
+    earlier_is_out = threading.Event()
+    server.start()
+    try:
+        with socket.create_connection(("localhost", server.port), timeout=5) as client:
+            client.sendall(json.dumps({"type": "next"}).encode())
+            _wait_until_queued(server, 1)
+            [connection] = server._clients.values()
+            connection.sender = threading.Thread(target=earlier_is_out.wait, daemon=True)
+            connection.sender.start()
+            server._drain_command_queue()
+
+            assert not select.select([client], [], [], 0.2)[0], "sent into the answer before it"
+            earlier_is_out.set()
+            assert _read(client, len(answers["next"])) == answers["next"]
+    finally:
+        earlier_is_out.set()
+        server.stop()
+
+
+def test_client_that_stops_reading_is_disconnected():
+    """After half an answer, its other commands are of no use to it either."""
+    server = _make_server()
+    server.ANSWER_PATIENCE = 0.2
+    ran = []
+    server.execute_command = lambda command: ran.append(command["type"]) or {
+        "status": "success",
+        "result": LONG,
+    }
+    server.start()
+    try:
+        with socket.create_connection(("localhost", server.port), timeout=5) as client:
+            _ask(server, client, "first")
+            client.sendall(json.dumps({"type": "second"}).encode())
+            _wait_until_queued(server, 1)
+
+            deadline = time.time() + 3.0
+            while time.time() < deadline and server._clients:
+                time.sleep(0.01)
+            server._drain_command_queue()
+
+            assert ran == ["first"]
+            with suppress(ConnectionError):
+                while client.recv(1 << 20):
+                    pass
     finally:
         server.stop()
 

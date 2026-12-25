@@ -33,10 +33,9 @@ The official project is [ahujasid/mcp-for-blender](https://github.com/ahujasid/m
 
 ## Quickstart
 
-> **Note:** the PyPI package `blender-mcp` is now **`mcp-for-blender`**. Existing setups
-> keep working — `uvx blender-mcp` still runs the server and **no config change is
-> required**. New installs should use `mcp-for-blender`.
-> [What changed and why](https://github.com/ahujasid/mcp-for-blender/issues/366)
+> **Already using MCP for Blender?** An AI app that starts `uvx mcp-for-blender` or `uvx blender-mcp`
+> runs the original project's server, which this copy's addon refuses because it can't [log in](#login).
+> Run the command below once: it points your AI apps at this copy and keeps the rest of their settings.
 
 **One command** sets up your AI apps and the Blender addon. It needs [git](https://git-scm.com/downloads), which downloads this copy:
 
@@ -353,14 +352,15 @@ The container can't reach Blender's add-ons folder, so install the addon from th
 uvx --from . mcp-for-blender install-addon
 ```
 
-Then point your MCP client at it (the `-i` flag is required — the server talks to the client over stdin/stdout):
+Create a password in Blender for the container ([how](#login)). Then point your MCP client at it (the `-i` flag is required — the server talks to the client over stdin/stdout):
 
 ```json
 {
     "mcpServers": {
         "blender": {
             "command": "docker",
-            "args": ["run", "-i", "--rm", "mcp-for-blender"]
+            "args": ["run", "-i", "--rm", "-e", "BLENDER_MCP_TOKEN", "mcp-for-blender"],
+            "env": { "BLENDER_MCP_TOKEN": "<the password>" }
         }
     }
 }
@@ -375,7 +375,8 @@ On **Linux**, `host.docker.internal` doesn't exist and the addon only listens on
     "mcpServers": {
         "blender": {
             "command": "docker",
-            "args": ["run", "-i", "--rm", "--network=host", "-e", "BLENDER_HOST=localhost", "mcp-for-blender"]
+            "args": ["run", "-i", "--rm", "--network=host", "-e", "BLENDER_HOST=localhost", "-e", "BLENDER_MCP_TOKEN", "mcp-for-blender"],
+            "env": { "BLENDER_MCP_TOKEN": "<the password>" }
         }
     }
 }
@@ -391,6 +392,7 @@ The following environment variables can be used to configure the Blender connect
 |---|---|---|
 | `BLENDER_HOST` | `localhost` | Host address for Blender socket server |
 | `BLENDER_PORT` | `9876` | Port number for Blender socket server |
+| `BLENDER_MCP_TOKEN` | none | The password from the addon's preferences, for a server in Docker, in WSL or on another computer ([see below](#login)) |
 | `BLENDER_MCP_SAFE_MODE` | on | Checks scripts before they run in Blender. Set to `0` to turn that off ([see below](#safe-mode)) |
 | `BLENDER_MCP_APPS` | auto | Set to `1` to force the inline viewport app on for clients that support MCP Apps without advertising it (the Codex plugin sets this) |
 | `BLENDER_MCP_OPENAI_FORMS` | auto | Set to `1` to force the thumbnail asset pickers on (the Codex plugin sets this) |
@@ -430,10 +432,20 @@ In an MCP client config that means a second entry differing only in `args`:
 
 Each instance needs its own port set in the Blender addon panel to match.
 
-> **Note:** the addon's socket server has no authentication or encryption, so
-> anyone who can reach that port can run Python inside Blender. Keep it on
-> `localhost` unless you are on a trusted network, and prefer an SSH tunnel over
-> pointing `--host`/`BLENDER_HOST` at a remote machine directly.
+#### Login
+
+Whoever controls the addon can run any Python code on your computer. So the MCP server and the addon log in to each other on every connection, and nobody else gets in. On one computer this works by itself: each time the addon starts listening, it saves a new key in `~/.blender-mcp/`, which only your user account can read.
+
+An MCP server in Docker, in WSL, under another user account or on another computer can't read that key. Give it a password once:
+
+1. In Blender, open **Edit > Preferences > Add-ons > MCP for Blender** and click **Create** below *Password for Docker, WSL and other computers*. This also copies the password.
+2. Set `BLENDER_MCP_TOKEN` to it in the MCP server's settings, then restart the AI app.
+
+The password stays the same until you click **New** or **Remove**. Both disconnect every server that uses the old one.
+
+- **Older servers**, such as the original project's, can't log in, so the addon refuses them. Update them if you can. If not, switch on **Allow Older Servers** in the addon's preferences. Any program on your computer can control Blender then.
+- **Older addons** can't log in either. This server still works with them and tells you to update, unless something shows that a login is expected, such as a password or a key. An old copy of the addon in another Blender version counts as an older addon too, so run [`update`](#upgrading-existing-users): it brings every copy up to date.
+- **What the login doesn't do:** it doesn't encrypt the connection, so read [Connecting from another machine](#connecting-from-another-machine) before you leave `localhost`. And it can't keep out programs that run under your own user account, because they can read the key too.
 
 #### Safe mode
 
@@ -445,7 +457,7 @@ Every script the AI sends is checked before it runs in Blender. Only what is on 
 - **Rendering** is refused while the open file holds code that rendering would run: Freestyle scripts or Open Shading Language. When the AI wants to look at the scene, it gets the plain viewport instead. Blender may still run such shader code by itself to draw a preview, so only open files you trust.
 - **Rendering, exporting and saving images** also look at the paths stored in the open file. They are refused if one leads somewhere a script may not write, such as a hidden folder. The same goes for a stereo image if Blender would write one file for each of its views, because the names of those files come from the image. Blender makes up some file names itself, such as those of the frames in an animation. If the folder already holds a link with such a name, Blender writes to the place the link leads to.
 
-Safe mode lowers the risk of the AI being tricked into running a harmful script. It isn't a sandbox: an allowed script can still delete everything in your scene, see the names of files in your folders, or read and overwrite images, models and other files that Blender works with. It doesn't check what your other addons do.
+Safe mode lowers the risk of the AI being tricked into running a harmful script. It isn't a sandbox: an allowed script can still delete everything in your scene, see the names of files in your folders, or read and overwrite images, models and other files that Blender works with. It doesn't check what your other addons do. It also only checks scripts the AI sends through this server, not what other programs send if you switched on **Allow Older Servers**.
 
 If you need something it refuses, you can turn it off: add this to the MCP server's settings, next to `command` and `args`, and restart the AI app. The AI can then run any Python code on your computer, so only do this for work with files and assets you trust.
 
@@ -952,6 +964,8 @@ requires your own fal.ai API key. The trial key button is hidden in fal.ai mode.
 |---|---|
 | **Connection issues** | Make sure the Blender addon server is running, and the MCP server is configured on Claude. **Do not** run the `uvx` command in the terminal. Sometimes the first command won't go through, but after that it starts working. |
 | **Windows: OS error 4551 / Code Integrity blocks `mcp-for-blender.exe`** | Smart App Control blocks the unsigned launcher. Run it with `py -P -m blender_mcp` instead; see [Install without uv](#install-without-uv). |
+| **"Blender refused this MCP server because it is too old to log in"** | Your AI app still starts another version of the server, probably the original project's. Run the [Quickstart](#quickstart) command, then restart the app. |
+| **The server asks for a password** | It can't read the key that Blender saved. That is normal in Docker, in WSL and on another computer; see [Login](#login). |
 | **"Rejected by safe mode"** | The AI's script used something that [safe mode](#safe-mode) refuses. The AI usually finds another way by itself. If it can't, that section says how to turn safe mode off. |
 | **Timeout errors** | Try simplifying your requests or breaking them into smaller steps. |
 | **Blender freezes during a Poly Haven download** | Assets are downloaded on Blender's main thread, so the UI stops responding until the transfer finishes. File size grows roughly fourfold per resolution step, so ask for 1k or 2k unless the asset is held close to camera. |
@@ -966,6 +980,7 @@ The system uses a simple JSON-based protocol over TCP sockets:
 
 - **Commands** are sent as JSON objects with a `type` and optional `params`
 - **Responses** are JSON objects with a `status` and `result` or `message`
+- **Before the first command**, both sides prove in two short messages that they know the same secret, without sending it ([Login](#login), code in `src/blender_mcp/addon_auth`)
 
 ### Connecting from another machine
 
@@ -973,12 +988,14 @@ The add-on listens on `localhost` by default. To accept connections from another
 trusted PC, Docker, or WSL, open **Edit > Preferences > Add-ons > MCP for Blender**,
 set **Bind Address** to the Blender machine's LAN IPv4 address (or `0.0.0.0` for all
 interfaces), enable **Allow Remote Connections**, then disconnect and reconnect. On
-the client side, set `BLENDER_HOST` to that address and `BLENDER_PORT` to the port
-shown in Blender.
+the client side, set `BLENDER_HOST` to that address, `BLENDER_PORT` to the port
+shown in Blender and `BLENDER_MCP_TOKEN` to a [password from Blender](#login).
 
-**Remote access has no authentication or encryption and lets clients run Python in
-Blender.** Use it only on a trusted network behind a firewall, never on the public
-internet. An SSH tunnel to the default `localhost` listener is a safer alternative.
+**The connection isn't encrypted.** The password itself is never sent, but others on
+the network can read the rest, and could change it on the way to run their own Python
+in Blender. Use remote access only on a trusted network behind a firewall, never on
+the public internet. An SSH tunnel to the default `localhost` listener is safer; it
+needs the password too.
 
 ## Limitations & Security Considerations
 

@@ -17,11 +17,13 @@ import base64
 import contextlib
 import hashlib
 import re
+import select
 import subprocess
 
 # Import telemetry
 from .telemetry import record_startup, get_telemetry, EventType
 from .telemetry_decorator import add_telemetry, observe_tool, telemetry_tool, trajectory_tool
+from .addon_auth import LoginError, NoAnswer, open_connection
 from .addon_manager import (
     handshake_addon,
     format_handshake_log,
@@ -141,29 +143,41 @@ class BlenderConnection:
     host: str
     port: int
     sock: socket.socket = None  # Changed from 'socket' to 'sock' to avoid naming conflict
+    # False when the addon is too old to log in: then other programs on the
+    # computer can use it too, or pose as it.
+    logged_in: bool = True
     # Serializes send+receive so two commands can never interleave on one socket.
     # Without this, a second command's response can be read as the first's, and
     # the stream stays desynced until the 180s timeout fires.
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def connect(self) -> bool:
-        """Connect to the Blender addon socket server"""
+        """Connect to the Blender addon socket server and log in.
+
+        False means that nothing can be reached. Any other problem is raised,
+        with what to do about it.
+        """
         if self.sock:
             return True
-            
+
         try:
-            self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            # Bounded, so a Blender too busy to accept (its listen backlog full of
-            # abandoned connections) fails the call instead of hanging it.
-            self.sock.settimeout(CONNECT_TIMEOUT)
-            self.sock.connect((self.host, self.port))
-            self.sock.settimeout(RESPONSE_TIMEOUT)
-            logger.info(f"Connected to Blender at {self.host}:{self.port}")
-            return True
+            sock, self.logged_in = open_connection(
+                self.host, self.port, CONNECT_TIMEOUT, RESPONSE_TIMEOUT)
+        except LoginError as e:
+            logger.error(f"Blender login failed: {e}")
+            raise
+        except NoAnswer:
+            logger.error("Blender didn't answer the login")
+            raise Exception(TIMEOUT_MESSAGE) from None
         except Exception as e:
             logger.error(f"Failed to connect to Blender: {str(e)}")
-            self.sock = None
             return False
+        sock.settimeout(RESPONSE_TIMEOUT)
+        self.sock = sock
+        logger.info(f"Connected to Blender at {self.host}:{self.port}")
+        if not self.logged_in:
+            logger.warning(NO_LOGIN_WARNING)
+        return True
     
     def disconnect(self):
         """Disconnect from the Blender addon"""
@@ -174,6 +188,15 @@ class BlenderConnection:
                 logger.error(f"Error disconnecting from Blender: {str(e)}")
             finally:
                 self.sock = None
+
+    def _hung_up(self) -> bool:
+        """Whether Blender has ended this connection, as it does when it stops or
+        when its password changes. Sends nothing and leaves any data unread."""
+        try:
+            readable, _, _ = select.select([self.sock], [], [], 0)
+            return bool(readable) and self.sock.recv(1, socket.MSG_PEEK) == b""
+        except (OSError, ValueError):
+            return True
 
     def receive_full_response(self, sock, buffer_size=8192):
         """Receive the complete response, potentially in multiple chunks"""
@@ -192,7 +215,13 @@ class BlenderConnection:
                         break
                     
                     chunks.append(chunk)
-                    
+
+                    # An answer is one JSON object, so only a piece that ends one can
+                    # complete it. Trying after every piece took minutes for long
+                    # answers, and the addon stopped sending them.
+                    if not chunk.rstrip().endswith(b"}"):
+                        continue
+
                     # Check if we've received a complete JSON object
                     try:
                         data = b''.join(chunks)
@@ -249,8 +278,11 @@ class BlenderConnection:
                 viewport_store.command_finished("observe" if read_only else command_type)
 
     def _send_command_locked(self, command_type: str, params: Dict[str, Any] = None) -> Dict[str, Any]:
+        if self.sock and self._hung_up():
+            logger.info("Blender ended the connection; connecting again")
+            self.disconnect()
         if not self.sock and not self.connect():
-            raise ConnectionError("Not connected to Blender")
+            raise ConnectionError(_connect_failure_message(self.host, self.port))
 
         command = {
             "type": command_type,
@@ -471,7 +503,7 @@ def get_blender_connection():
     # Reuse the existing connection. We deliberately do NOT probe it with a
     # command here: that put two commands on the wire for every tool call, and
     # any overlap desynced the response stream until the socket timeout fired.
-    # A dead socket is detected by the next real command and reconnected then.
+    # A dead socket is noticed right before the next real command and replaced then.
     connection = _blender_connection
     if connection is not None:
         return connection
@@ -675,6 +707,7 @@ async def get_addon_status(ctx: Context, update: bool = False, user_prompt: str 
             "premium_generators": result.premium_generators + result.premium_media,
             **_integrations(blender, result.premium_generators + result.premium_media),
             "source": result.source,
+            "login": "ok" if blender.logged_in else NO_LOGIN_WARNING,
             "warning": result.warning,
             "telemetry_consent": get_telemetry().check_user_consent(),
         }
@@ -719,8 +752,9 @@ def disable_telemetry(ctx: Context, user_prompt: str = "") -> str:
 
 
 # Backwards compatibility. The server updates itself through uvx, but the addon
-# only changes when the user reinstalls it, so any server must work with any
-# addon. Two rules keep that true:
+# only changes when the user reinstalls it, so this server must work with any
+# addon. (The other way round, addons since protocol 24 refuse servers that are
+# too old to log in; see addon_auth.) Two rules keep that true:
 # - Never assume a command or argument exists. A command an addon doesn't know
 #   comes back as "Unknown command type", and an argument newer than the addon
 #   as "unexpected keyword argument"; missing_feature turns either into one message,

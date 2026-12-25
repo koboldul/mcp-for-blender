@@ -44,9 +44,14 @@ class _Timers:
         return fn in self.registrations
 
 
+class _LoginFileError(Exception):
+    pass
+
+
 class _Server:
     instances: ClassVar[list[_Server]] = []
     failures_before_start = 0
+    failure: ClassVar[Exception] = OSError("Address already in use")
 
     def __init__(self, port, host="localhost"):
         self.host = host
@@ -55,11 +60,14 @@ class _Server:
         self.dead = False
         self.start_attempts = 0
         self.stop_calls = 0
+        self.start_error = None
         self.__class__.instances.append(self)
 
     def start(self):
         self.start_attempts += 1
+        self.start_error = self.failure
         if self.start_attempts > self.__class__.failures_before_start:
+            self.start_error = None
             self.running = True
             self.dead = False
 
@@ -107,6 +115,7 @@ def _load_autostart_helpers():
         "ipaddress": ipaddress,
         "persistent": lambda fn: fn,
         "BlenderMCPServer": _Server,
+        "LoginFileError": _LoginFileError,
         "get_blendermcp_addon_preferences": lambda context=None: prefs,
         "_user_stopped_server": False,
     }
@@ -121,6 +130,7 @@ def _load_autostart_helpers():
 def setup_function():
     _Server.instances = []
     _Server.failures_before_start = 0
+    _Server.failure = OSError("Address already in use")
 
 
 def test_registration_defers_start_and_is_idempotent():
@@ -152,6 +162,17 @@ def test_timer_retries_a_failed_start_then_marks_scene_running():
     assert ensure_running() is None
     assert server.start_attempts == 2
     assert scene.blendermcp_server_running is True
+
+
+def test_timer_gives_up_when_the_login_file_cannot_be_saved():
+    """Trying again each second wouldn't help; the sidebar shows the reason."""
+    namespace, bpy, _timers, scene = _load_autostart_helpers()
+    _Server.failures_before_start = 99
+    _Server.failure = _LoginFileError("no room")
+
+    assert namespace["_blendermcp_ensure_server_running"]() is None
+    assert bpy.types.blendermcp_server.start_attempts == 1
+    assert scene.blendermcp_server_running is False
 
 
 def test_load_post_restores_a_missing_timer():

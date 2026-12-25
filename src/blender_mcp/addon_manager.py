@@ -22,11 +22,13 @@ from .launch import INSTALL_ADDON
 logger = logging.getLogger("BlenderMCPServer")
 
 # Must match ADDON_PROTOCOL_VERSION in addon.py / bundled/addon.py
-EXPECTED_ADDON_PROTOCOL_VERSION = 23
+EXPECTED_ADDON_PROTOCOL_VERSION = 24
 
 _ADDON_MARKER = 'bl_info = {\n    "name": "MCP for Blender"'
 _INSTALLED_FILENAME = "blender_mcp.py"
 _PROTOCOL_RE = re.compile(r"ADDON_PROTOCOL_VERSION\s*=\s*(\d+)")
+# How a copy of the add-on says that it can log in (see addon_auth).
+_LOGIN_RE = re.compile(r"^LOGIN_VERSION = 1$", re.MULTILINE)
 _BL_INFO_VERSION_RE = re.compile(r'"version":\s*\((\d+)\s*,\s*(\d+)(?:\s*,\s*(\d+))?\s*\)')
 # Matches the current name and the pre-rename "Blender MCP" so install-addon
 # still replaces installs from older releases.
@@ -316,6 +318,13 @@ def find_existing_addon_installs(addons_dirs: list[Path] | None = None) -> list[
                 if _is_blendermcp_addon_file(init):
                     found.append(init)
     return found
+
+
+def installed_addons_can_log_in() -> bool:
+    """True if the add-on is installed here and every copy found can log in. One
+    that can't is enough for False: an older Blender version may be using it."""
+    copies = [path.read_text(encoding="utf-8", errors="ignore") for path in find_existing_addon_installs()]
+    return bool(copies) and all(_LOGIN_RE.search(text) for text in copies)
 
 
 def _backup_addon_file(path: Path, source: Path | None = None) -> Path | None:

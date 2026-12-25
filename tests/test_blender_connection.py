@@ -8,7 +8,9 @@ the socket must be closed so the addon skips the command if it hasn't run yet.
 connection was the only symptom. The error must say what's on disk.
 """
 
+import json
 import socket
+from types import SimpleNamespace
 
 import pytest
 
@@ -23,8 +25,25 @@ def _listener():
     return sock
 
 
+def test_busy_blender_is_reported_during_the_login_too(monkeypatch):
+    monkeypatch.setattr(server, "RESPONSE_TIMEOUT", 0.2)
+    listener = _listener()
+    try:
+        conn = server.BlenderConnection(host="localhost", port=listener.getsockname()[1])
+
+        with pytest.raises(Exception) as excinfo:
+            conn.connect()
+
+        assert str(excinfo.value) == server.TIMEOUT_MESSAGE
+        assert conn.sock is None
+    finally:
+        listener.close()
+
+
 def test_timeout_reports_busy_blender_and_closes_socket(monkeypatch):
     monkeypatch.setattr(server, "RESPONSE_TIMEOUT", 0.2)
+    monkeypatch.setattr(server, "open_connection", lambda host, port, *_: (
+        socket.create_connection((host, port)), True))
     listener = _listener()
     try:
         conn = server.BlenderConnection(host="localhost", port=listener.getsockname()[1])
@@ -39,6 +58,18 @@ def test_timeout_reports_busy_blender_and_closes_socket(monkeypatch):
         assert sock.fileno() == -1, "timed-out socket was dropped without being closed"
     finally:
         listener.close()
+
+
+def test_long_answer_is_not_parsed_again_for_every_piece(monkeypatch):
+    """That took minutes, and the addon gave up on sending the rest."""
+    answer = json.dumps({"status": "success", "result": [{"name": f"Cube.{n}"} for n in range(50_000)]}).encode()
+    pieces = [answer[start:start + 8192] for start in range(0, len(answer), 8192)]
+    number_of_pieces, parsed, loads = len(pieces), [], json.loads
+    monkeypatch.setattr(json, "loads", lambda text: parsed.append(len(text)) or loads(text))
+    blender = SimpleNamespace(settimeout=lambda seconds: None, recv=lambda size: pieces.pop(0))
+
+    assert server.BlenderConnection("localhost", 9876).receive_full_response(blender) == answer
+    assert len(parsed) < number_of_pieces / 4
 
 
 def test_connect_failure_names_addon_missing_from_new_blender(monkeypatch):

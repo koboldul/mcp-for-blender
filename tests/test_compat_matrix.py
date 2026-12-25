@@ -1,10 +1,14 @@
-"""Any server must work with any addon.
+"""This server must work with any addon.
 
 The server updates itself through uvx; the addon only changes when the user
 reinstalls it. So this runs the model-facing tools against real addons from
 this repository's history - each one's actual command table and execute_code
-behaviour, read from its source - and pins the other direction too: today's
-addon still answers every command a released server sends.
+behaviour, read from its source.
+
+The other direction holds only if the user allows it: since protocol 24 the
+addon refuses servers that are too old to log in, unless "Allow Older Servers"
+is on. For then, this pins that today's addon still answers every command a
+released server sends. test_login.py covers the login itself.
 """
 
 import ast
@@ -17,6 +21,7 @@ from pathlib import Path
 import pytest
 
 from blender_mcp import blender_scripts, server
+from blender_mcp.addon_auth import login
 from blender_mcp.addon_manager import EXPECTED_ADDON_PROTOCOL_VERSION, AddonHandshake
 from mcp.types import CallToolResult, ImageContent
 
@@ -136,6 +141,7 @@ class HistoricalAddon:
         self.signatures = _signatures(source)
         self.returns_output = _returns_output(source)
         self.protocol = _protocol(source)
+        self.logged_in = "\nLOGIN_VERSION = 1\n" in source
         self.sent = []
 
     def send_command(self, command, params=None, read_only=False):
@@ -234,6 +240,15 @@ def test_scene_info_always_answers(addon):
 def test_addon_status_always_answers(addon):
     reply = _run(server.get_addon_status(None))
     assert not reply.startswith("Error"), reply
+    assert ("too old to log in" in reply) is not addon.logged_in
+
+
+@pytest.mark.parametrize("ref", [ref for ref in HISTORY if ref != "current"])
+def test_older_addon_answers_a_login_as_the_server_expects(ref):
+    """Anything else counts as a stranger, so the server would refuse this addon."""
+    answer = 'return {"status": "error", "message": f"Unknown command type: {cmd_type}"}'
+    assert answer in _addon_source(ref)
+    assert login._TOO_OLD == {"status": "error", "message": "Unknown command type: login"}
 
 
 @pytest.mark.parametrize("source, command", [
@@ -294,7 +309,7 @@ def test_render_cloud_resume_asks_an_older_addon_for_an_update(addon):
     reply = _text(_run(server.render_cloud(None, job="job_abc123", resume=True, wait_seconds=10)))
     assert "install-addon" in reply and "Traceback" not in reply, reply
 
-# ------------------------------------------------------------ any server, new addon
+# ------------------------------------------------------------ older server, new addon that allows it
 
 def test_current_addon_answers_every_command_released_servers_send():
     missing = RELEASED_SERVER_COMMANDS - _commands(_addon_source("current"))

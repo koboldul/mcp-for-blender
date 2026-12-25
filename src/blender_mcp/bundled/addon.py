@@ -3,6 +3,7 @@
 
 import math
 import re
+import secrets
 import textwrap
 import bpy
 import mathutils
@@ -49,7 +50,7 @@ ADDON_NAME = bl_info["name"]
 ADDON_VERSION = tuple(bl_info["version"])
 
 # Keep in sync with blender_mcp.addon_manager.EXPECTED_ADDON_PROTOCOL_VERSION.
-ADDON_PROTOCOL_VERSION = 23
+ADDON_PROTOCOL_VERSION = 24
 
 # Per-snapshot object cap for get_world_state_snapshot. Keep in sync with
 # blender_mcp.trajectory.MAX_SNAPSHOT_OBJECTS.
@@ -308,7 +309,10 @@ def _blendermcp_ensure_server_running():
 
     scene.blendermcp_server_running = server.running
 
-    return None if server.running else 1.0
+    # A busy port can become free. A key file that can't be saved stays that way.
+    if server.running or isinstance(server.start_error, LoginFileError):
+        return None
+    return 1.0
 
 
 def _blendermcp_schedule_auto_start(delay=0.5):
@@ -1466,7 +1470,285 @@ def _script_context():
         yield
 
 
+#region Login
+
+# Whoever reaches the listener can run Python in Blender, so every connection
+# logs in before its first command. Both sides prove that they know a secret
+# without sending it, and the add-on proves it first, so a program that only
+# poses as Blender learns nothing.
+#
+# The secret is a key made at each start, in a file that only this user can
+# read. Docker, WSL and other computers can't read that file: they use the
+# password from the add-on's preferences. The MCP server's half of this is
+# src/blender_mcp/addon_auth.
+
+# The MCP server looks for this line in installed copies of the add-on.
+LOGIN_VERSION = 1
+# For each of the two messages a login takes.
+LOGIN_TIMEOUT = 10.0
+LOGIN_MESSAGE_LIMIT = 4096
+LOGIN_WAITING_LIMIT = 16
+LOGIN_SHORTEST_SECRET = 32
+
+LOGIN_SETUP_COMMAND = (
+    "uvx --from git+https://github.com/koboldul/mcp-for-blender mcp-for-blender setup"
+)
+OLDER_SERVER_MESSAGE = (
+    "Blender refused this MCP server because it is too old to log in. To update it, run "
+    f"'{LOGIN_SETUP_COMMAND}' in a terminal, then restart the AI app."
+)
+# Only for servers on this computer: others always have to log in.
+OLDER_SERVER_SWITCH = (
+    " The other way is to switch on 'Allow Older Servers' in the add-on's preferences in "
+    "Blender, but then any program on this computer can control Blender."
+)
+
+_INCOMPLETE = object()
+
+
+class LoginRefused(Exception):
+    """This connection may not send commands. The MCP server gives its own
+    advice for `reason`; the text is what a server too old to log in shows."""
+
+    def __init__(self, reason, message):
+        super().__init__(message)
+        self.reason = reason
+
+
+class LoginFileError(Exception):
+    """The key for the MCP server couldn't be saved."""
+
+
+def _login_file(*parts):
+    return osp.join(osp.expanduser("~"), ".blender-mcp", *parts)
+
+
+def session_key_path(port):
+    return _login_file("sessions", f"{port}.key")
+
+
+def password_path():
+    return _login_file("password")
+
+
+def _read_secret(path):
+    """The secret in path, or "" if there is none."""
+    try:
+        with open(path, encoding="ascii") as file:
+            return file.read(1024).strip()
+    except (OSError, ValueError):
+        return ""
+
+
+def read_password():
+    return _read_secret(password_path())
+
+
+def _write_secret(path, secret):
+    """Save secret where only this user can read it. Readers see the old file
+    or the new one, never half of it."""
+    folder = osp.dirname(path)
+    os.makedirs(folder, exist_ok=True)
+    for private in (_login_file(), folder):
+        os.chmod(private, 0o700)
+    handle, unfinished = tempfile.mkstemp(dir=folder)
+    try:
+        with open(handle, "w", encoding="ascii") as file:
+            file.write(secret)
+        _replace_file(unfinished, path)
+    except OSError:
+        with suppress(OSError):
+            os.remove(unfinished)
+        raise
+
+
+def _replace_file(source, target):
+    """os.replace, with a few more tries: on Windows it fails while another
+    program is reading the target."""
+    for _ in range(5):
+        with suppress(PermissionError):
+            return os.replace(source, target)
+        time.sleep(0.05)
+    os.replace(source, target)
+
+
+def login_proof(secret, role, server_nonce, addon_nonce, place):
+    """What `role` ("addon" or "server") sends to show that it knows secret."""
+    text = "\n".join(("mcp-for-blender login 1", role, server_nonce, addon_nonce, place))
+    return hmac.new(secret.encode("utf-8"), text.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _is_login(message):
+    return isinstance(message, dict) and message.get("type") in {"login", "login_proof"}
+
+
+def _parse_message(data):
+    """The JSON value in data, or _INCOMPLETE."""
+    try:
+        return json.loads(data.decode('utf-8'))
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        # A multi-byte UTF-8 character can land split across a recv() chunk
+        # boundary, which fails decode() before json.loads() ever runs -
+        # that's incomplete data too, not garbage.
+        return _INCOMPLETE
+
+
+class ClientLogin:
+    """How far one connection has got. Until `done`, it may only log in."""
+
+    def __init__(self, place, secrets_by_kind):
+        # The address and port of this end. The automatic key is tied to them,
+        # so a program in between can't pass a login on to Blender.
+        self._place = place
+        self._secrets_by_kind = secrets_by_kind
+        self._expected_proof = None
+        self._deadline = time.monotonic() + LOGIN_TIMEOUT
+        # "session" or "password", whichever the login uses, or "older".
+        self.kind = None
+        self.done = False
+        # The thread that is still sending a long answer, if there is one.
+        self.sender = None
+
+    def patience(self):
+        """Seconds to wait for data; 0 once a login has taken too long."""
+        if self.done:
+            return 1.0
+        return min(1.0, max(0.0, self._deadline - time.monotonic()))
+
+    def may_send(self, size):
+        return self.done or size <= LOGIN_MESSAGE_LIMIT
+
+    def answer(self, message):
+        """The reply to one login message. Raises LoginRefused."""
+        params = message.get("params")
+        params = params if isinstance(params, dict) else {}
+        if self._expected_proof is None:
+            return self._prove(params.get("key"), str(params.get("nonce")))
+        proof = str(params.get("proof")).encode("ascii", "replace")
+        if not hmac.compare_digest(proof, self._expected_proof.encode("ascii")):
+            raise LoginRefused("wrong_secret", "The MCP server and Blender don't have the same secret.")
+        self.done = True
+        return {"logged_in": True}
+
+    def _prove(self, kind, server_nonce):
+        """Show that Blender knows the secret, and ask the MCP server to."""
+        read_secret = self._secrets_by_kind.get(str(kind))
+        if read_secret is None or not re.fullmatch("[0-9a-f]{64}", server_nonce):
+            raise LoginRefused("login_needed", "Blender only accepts connections that log in.")
+        # Set before the secret is read: a password that is replaced meanwhile
+        # also ends the logins that are using the old one.
+        self.kind = kind
+        secret = read_secret()
+        if len(secret) < LOGIN_SHORTEST_SECRET:
+            raise LoginRefused("no_password", "No password is set in the add-on's preferences.")
+        addon_nonce = secrets.token_hex(32)
+        place = self._place if kind == "session" else ""
+        self._expected_proof = login_proof(secret, "server", server_nonce, addon_nonce, place)
+        self._deadline = time.monotonic() + LOGIN_TIMEOUT
+        return {
+            "nonce": addon_nonce,
+            "proof": login_proof(secret, "addon", server_nonce, addon_nonce, place),
+        }
+
+
+def _hang_up(client):
+    """End a connection; the thread that reads it then closes it."""
+    with suppress(OSError):
+        client.shutdown(socket.SHUT_RDWR)
+
+
+def _on_this_computer(client):
+    return ipaddress.ip_address(client.getpeername()[0]).is_loopback
+
+
+PASSWORD_ACTIONS = {
+    "CREATE": "Create a password for MCP servers in Docker, in WSL or on other computers, and copy it",
+    "COPY": "Copy the password, to set it as BLENDER_MCP_TOKEN for the MCP server",
+    "NEW": "Replace the password, and disconnect every MCP server that uses the old one",
+    "REMOVE": "Delete the password, and disconnect every MCP server that uses it",
+}
+
+
+class BLENDERMCP_OT_ConnectionPassword(bpy.types.Operator):
+    bl_idname = "blendermcp.connection_password"
+    bl_label = "Connection Password"
+    bl_options = {'INTERNAL'}
+
+    action: bpy.props.EnumProperty(
+        items=[(name, name.capitalize(), text) for name, text in PASSWORD_ACTIONS.items()],
+    )
+
+    @classmethod
+    def description(cls, context, properties):
+        return PASSWORD_ACTIONS[properties.action]
+
+    def invoke(self, context, event):
+        if self.action in {"NEW", "REMOVE"}:
+            return context.window_manager.invoke_props_dialog(self, width=420)
+        return self.execute(context)
+
+    def draw(self, context):
+        verb = "Replace" if self.action == "NEW" else "Delete"
+        self.layout.label(text=f"{verb} the password?")
+        self.layout.label(text="MCP servers that use it will be disconnected.")
+
+    def execute(self, context):
+        try:
+            self._change_password()
+        except OSError as e:
+            self.report({'ERROR'}, f"Could not change the password: {e}")
+            return {'CANCELLED'}
+        if self.action == "REMOVE":
+            self.report({'INFO'}, "Password deleted")
+            return {'FINISHED'}
+        context.window_manager.clipboard = read_password()
+        self.report({'INFO'}, "Password copied. Set it as BLENDER_MCP_TOKEN for the MCP server")
+        return {'FINISHED'}
+
+    def _change_password(self):
+        if self.action == "COPY":
+            return
+        if self.action == "REMOVE":
+            os.remove(password_path())
+        else:
+            _write_secret(password_path(), secrets.token_urlsafe(32))
+        server = getattr(bpy.types, "blendermcp_server", None)
+        if server is not None:
+            server.disconnect_clients("password")
+
+
+def draw_login_preferences(layout, prefs):
+    layout.prop(prefs, "allow_older_servers")
+    if prefs.allow_older_servers:
+        warning = layout.column()
+        warning.alert = True
+        warning.label(text="Any program on this computer can run Python in Blender.", icon='ERROR')
+    layout.label(text="Password for Docker, WSL and other computers:", icon='LOCKED')
+    row = layout.row(align=True)
+    for action in ("COPY", "NEW", "REMOVE") if read_password() else ("CREATE",):
+        button = row.operator("blendermcp.connection_password", text=action.capitalize())
+        button.action = action
+
+
+def draw_login_notes(layout, context, prefs, server):
+    """In the sidebar: whatever keeps the connection open to others, or closed."""
+    if getattr(prefs, "allow_older_servers", False):
+        layout.label(text="Older servers need no login", icon='UNLOCKED')
+        return
+    if getattr(server, "refused_older", False):
+        layout.label(text="An older MCP server was refused", icon='ERROR')
+        _draw_wrapped(layout, context, (
+            "It is too old to log in. Update it, or allow older servers in the "
+            "add-on's preferences."
+        ))
+
+#endregion
+
+
 class BlenderMCPServer:
+    # Seconds to keep a long answer for a client that has stopped reading it.
+    ANSWER_PATIENCE = 60.0
+
     def __init__(self, host='localhost', port=9876):
         self.host = host
         self.port = port
@@ -1484,9 +1766,17 @@ class BlenderMCPServer:
         # never matched: stop() couldn't unregister the timer and a restart
         # could leave two running. Register, check and unregister this one.
         self._drain_timer = self._drain_command_queue
-        # Live client sockets, so stop() can unblock threads parked in recv().
-        self._clients = set()
+        # Live client sockets and their ClientLogin, oldest first, so stop()
+        # can unblock threads parked in recv().
+        self._clients = {}
         self._clients_lock = threading.Lock()
+        # Why the last start failed, for the sidebar.
+        self.start_error = None
+        self._session_key = ""
+        # Copied from the preferences, which only the main thread may read.
+        self.allow_older_servers = False
+        self.refused_older = False
+        self._sidebar_changed = False
 
     def _get_config_value(self, pref_attr, env_var=None):
         """Read config in order: addon preferences -> env var."""
@@ -1582,6 +1872,7 @@ class BlenderMCPServer:
 
     def start(self):
         if bpy.app.background:
+            self.start_error = RuntimeError("Blender is running without a window")
             print("BlenderMCP: cannot start server in background mode (blender -b) - commands would never execute\n"
                   "BlenderMCP: run Blender with a GUI, or use a virtual display: xvfb-run -a blender")
             return
@@ -1591,16 +1882,25 @@ class BlenderMCPServer:
             return
 
         self.running = True
+        self.start_error = None
+        self.refused_older = False
+        self.allow_older_servers = bool(addon_setting("allow_older_servers", False))
 
         try:
             # Create socket
             self.socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            # On Windows this option would let other programs, even those of
+            # other users, listen on the same port.
+            if os.name != "nt":
+                self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             self.socket.bind((self.host, self.port))
             # Backlog of 1 meant a reconnecting client could complete the TCP
             # handshake and then never be accept()ed - a connection that looks
             # established but is never serviced.
             self.socket.listen(5)
+            # Not before the port is ours: another Blender may be using it,
+            # and its key file has the same name.
+            self._save_session_key()
 
             # Start server thread
             self.server_thread = threading.Thread(target=self._server_loop, args=(self.socket,))
@@ -1617,7 +1917,44 @@ class BlenderMCPServer:
             print(f"BlenderMCP server started on {self.host}:{self.port}")
         except Exception as e:
             print(f"Failed to start server: {str(e)}")
+            self.start_error = e
             self.stop()
+
+    def _save_session_key(self):
+        path = session_key_path(self.port)
+        self._session_key = secrets.token_hex(32)
+        try:
+            _write_secret(path, self._session_key)
+        except OSError as e:
+            raise LoginFileError(f"the login file {path} can't be saved ({e.strerror})") from e
+
+    def _delete_session_key(self):
+        """Delete this Blender's key file, but not one that has replaced it."""
+        path, key = session_key_path(self.port), self._session_key
+        self._session_key = ""
+        if key and _read_secret(path) == key:
+            with suppress(OSError):
+                os.remove(path)
+
+    def set_allow_older_servers(self, allowed):
+        self.allow_older_servers = allowed
+        if not allowed:
+            self.disconnect_clients("older")
+
+    def disconnect_clients(self, kind):
+        """End the connections that log in this way, also unfinished ones."""
+        with self._clients_lock:
+            clients = [client for client, login in self._clients.items() if login.kind == kind]
+        self._drop(clients)
+
+    def _drop(self, clients):
+        """End these connections. They leave the list first, so that commands of
+        theirs that still wait don't run."""
+        with self._clients_lock:
+            for client in clients:
+                self._clients.pop(client, None)
+        for client in clients:
+            _hang_up(client)
 
     def stop(self):
         self.running = False
@@ -1631,13 +1968,22 @@ class BlenderMCPServer:
         except Exception:
             pass
 
-        # Close socket
+        # While the port is still ours, so no other Blender has a file there.
+        self._delete_session_key()
+
+        # Close socket. Closing alone leaves the port busy until the server
+        # thread's accept() times out, so a quick restart could fail with
+        # "Address already in use"; shutdown() ends that wait at once.
         if self.socket:
+            listener, self.socket = self.socket, None
             try:
-                self.socket.close()
-            except:
+                listener.shutdown(socket.SHUT_RDWR)
+            except OSError:
                 pass
-            self.socket = None
+            try:
+                listener.close()
+            except OSError:
+                pass
 
         # Shut down live client sockets. Without this, handler threads stay
         # parked in a blocking recv() forever; being daemon threads they then
@@ -1667,7 +2013,9 @@ class BlenderMCPServer:
         if self.server_thread:
             try:
                 if self.server_thread.is_alive():
-                    self.server_thread.join(timeout=1.0)
+                    # Longer than accept()'s own timeout, for systems where
+                    # shutdown() doesn't end the wait.
+                    self.server_thread.join(timeout=2.0)
             except:
                 pass
             self.server_thread = None
@@ -1702,6 +2050,8 @@ class BlenderMCPServer:
                     # Just check running condition
                     continue
                 except Exception as e:
+                    if not self.running or self.socket is not listener:
+                        break
                     print(f"Error accepting connection: {str(e)}")
                     time.sleep(0.5)
             except Exception as e:
@@ -1720,6 +2070,10 @@ class BlenderMCPServer:
         """
         if not self.running:
             return None
+
+        if self._sidebar_changed:
+            self._sidebar_changed = False
+            _premium_tag_redraw()
 
         while True:
             try:
@@ -1747,11 +2101,47 @@ class BlenderMCPServer:
                 response_json = json.dumps({"status": "error", "message": str(e)})
 
             try:
-                client.sendall(response_json.encode('utf-8'))
-            except Exception:
-                print("Failed to send response - client disconnected")
+                self._send_answer(client, response_json)
+            except Exception as e:
+                self._stop_answering(client, e)
 
         return 0.05
+
+    def _send_answer(self, client, text):
+        """Send what the system takes at once: everything, unless it's long. The
+        rest goes out from a thread, so a slow reader doesn't hold up Blender."""
+        with self._clients_lock:
+            login = self._clients.get(client)
+        if login is None:
+            raise ConnectionError("client disconnected")
+        rest = memoryview(text.encode('utf-8'))
+        earlier = login.sender
+        still_sending = earlier is not None and earlier.is_alive()
+        if not still_sending and select.select([], [client], [], 0)[1]:
+            rest = rest[client.send(rest):]
+        if rest:
+            login.sender = threading.Thread(
+                target=self._send_rest,
+                args=(client, rest, earlier),
+                daemon=True,
+            )
+            login.sender.start()
+
+    def _send_rest(self, client, rest, earlier):
+        if earlier is not None:
+            earlier.join()
+        try:
+            while rest:
+                if not select.select([], [client], [], self.ANSWER_PATIENCE)[1]:
+                    raise TimeoutError("client stopped reading")
+                rest = rest[client.send(rest):]
+        except Exception as e:
+            self._stop_answering(client, e)
+
+    def _stop_answering(self, client, error):
+        """Drop the connection: after half an answer, nothing would make sense."""
+        print(f"Failed to send response: {error}")
+        self._drop([client])
 
     def is_serving(self):
         """True only if the listener thread and the drain timer are both alive.
@@ -1767,7 +2157,8 @@ class BlenderMCPServer:
         )
 
     def _client_gone(self, client):
-        """True if the client hung up. Never blocks and never consumes data."""
+        """True if the client hung up or was disconnected. Never blocks and never
+        consumes data."""
         with self._clients_lock:
             if client not in self._clients:
                 return True
@@ -1784,55 +2175,110 @@ class BlenderMCPServer:
     def _handle_client(self, client):
         """Handle connected client"""
         print("Client handler started")
-        # A finite timeout keeps this loop responsive to self.running instead
-        # of parking in recv() forever.
-        client.settimeout(1.0)
-        with self._clients_lock:
-            self._clients.add(client)
         buffer = b''
 
         try:
+            login = self._admit(client)
             while self.running:
-                # Receive data
+                # A finite timeout keeps this loop responsive to self.running
+                # instead of parking in recv() forever. When a login's time is
+                # up, one more read takes what arrived while Blender was busy.
+                client.settimeout(login.patience())
                 try:
                     data = client.recv(8192)
-                    if not data:
-                        print("Client disconnected")
-                        break
-
-                    buffer += data
-                    try:
-                        # Try to parse command
-                        command = json.loads(buffer.decode('utf-8'))
-                        buffer = b''
-
-                        # Hand off to the main thread. Never call
-                        # bpy.app.timers.register() from here - it is not
-                        # thread-safe and the callback can be silently lost.
-                        print(f"Queued command: {command.get('type')}")
-                        self.command_queue.put((command, client))
-                    except (json.JSONDecodeError, UnicodeDecodeError):
-                        # Incomplete data, wait for more. A multi-byte UTF-8
-                        # character can land split across a recv() chunk
-                        # boundary, which fails decode() before json.loads()
-                        # ever runs - that's incomplete data too, not garbage.
-                        pass
-                except socket.timeout:
-                    # Expected; loop round and re-check self.running.
-                    continue
-                except Exception as e:
-                    print(f"Error receiving data: {str(e)}")
+                except (socket.timeout, BlockingIOError):
+                    if login.patience():
+                        continue
+                    print("Closed a connection that didn't log in")
                     break
+                if not data:
+                    print("Client disconnected")
+                    break
+
+                buffer += data
+                message = _parse_message(buffer)
+                if message is _INCOMPLETE and login.may_send(len(buffer)):
+                    continue
+                self._take_message(client, login, message)
+                if message is not _INCOMPLETE:
+                    buffer = b''
+        except LoginRefused as refusal:
+            print(f"Refused a connection: {refusal}")
+            self._refuse(client, refusal)
         except Exception as e:
             print(f"Error in client handler: {str(e)}")
         finally:
             with self._clients_lock:
-                self._clients.discard(client)
+                self._clients.pop(client, None)
             try:
                 client.close()
             except:
                 pass
             print("Client handler stopped")
+
+    def _admit(self, client):
+        """Start keeping track of a new connection."""
+        host, port = client.getsockname()
+        login = ClientLogin(f"{host}:{port}", {
+            "session": lambda: self._session_key,
+            "password": read_password,
+        })
+        with self._clients_lock:
+            self._clients[client] = login
+            waiting = [other for other, its_login in self._clients.items() if not its_login.done]
+        # The oldest make room, so idle connections can't keep a server out.
+        for other in waiting[:-LOGIN_WAITING_LIMIT]:
+            _hang_up(other)
+        return login
+
+    def _take_message(self, client, login, message):
+        """Act on a complete message, or on a first one too long to be a login."""
+        if not login.done and _is_login(message):
+            reply = {"status": "success", "result": login.answer(message)}
+            client.settimeout(1.0)
+            client.sendall(json.dumps(reply).encode('utf-8'))
+            if login.done:
+                self._older_was_refused(False)
+            return
+        if not login.done or login.kind == "older":
+            self._accept_older(client, login)
+        if message is _INCOMPLETE:
+            return
+        # Hand off to the main thread. Never call bpy.app.timers.register()
+        # from here - it is not thread-safe and the callback can be silently
+        # lost.
+        print(f"Queued command: {message.get('type')}")
+        self.command_queue.put((message, client))
+
+    def _accept_older(self, client, login):
+        """Let a server that can't log in go on without, if the user allows it.
+        Asked again for each command, so switching it off takes effect at once."""
+        if login.kind not in (None, "older"):
+            raise LoginRefused("login_needed", "The login was not finished.")
+        # Set first, so that switching it off now ends this connection too.
+        login.kind = "older"
+        on_this_computer = _on_this_computer(client)
+        if not (self.allow_older_servers and on_this_computer):
+            self._older_was_refused(True)
+            switch = OLDER_SERVER_SWITCH if on_this_computer else ""
+            raise LoginRefused("login_needed", OLDER_SERVER_MESSAGE + switch)
+        login.done = True
+
+    def _older_was_refused(self, refused):
+        self._sidebar_changed = self._sidebar_changed or refused != self.refused_older
+        self.refused_older = refused
+
+    def _refuse(self, client, refusal):
+        """Tell a client why, then let the caller close the connection."""
+        reply = {"status": "error", "reason": refusal.reason, "message": str(refusal)}
+        with suppress(OSError):
+            client.settimeout(1.0)
+            client.sendall(json.dumps(reply).encode('utf-8'))
+            client.shutdown(socket.SHUT_WR)
+            # Closing with unread data makes the system throw the reply away.
+            until = time.monotonic() + 2.0
+            while client.recv(65536) and time.monotonic() < until:
+                pass
 
     def execute_command(self, command):
         """Execute a command in the main Blender thread"""
@@ -10203,11 +10649,27 @@ class BLENDERMCP_AddonPreferences(bpy.types.AddonPreferences):
     allow_remote_connections: BoolProperty(
         name="Allow Remote Connections",
         description=(
-            "Allow non-loopback binding on the next connection. Remote clients can execute "
-            "Python without authentication or encryption. Use only on a trusted network "
-            "with firewall restrictions"
+            "Allow non-loopback binding on the next connection. Remote clients need the "
+            "password from these preferences and can then execute Python. Nothing is "
+            "encrypted: use an SSH tunnel, or a trusted network with firewall restrictions"
         ),
         default=False,
+    )
+
+    def _on_allow_older_servers_changed(self, context):
+        server = getattr(bpy.types, "blendermcp_server", None)
+        if server is not None:
+            server.set_allow_older_servers(self.allow_older_servers)
+
+    allow_older_servers: BoolProperty(
+        name="Allow Older Servers",
+        description=(
+            "Let MCP servers on this computer connect without a login, for versions that "
+            "are too old to log in. While this is on, any program on this computer can "
+            "execute Python in Blender"
+        ),
+        default=False,
+        update=_on_allow_older_servers_changed,
     )
     
     def _on_telemetry_consent_changed(self, context):
@@ -10481,10 +10943,11 @@ class BLENDERMCP_AddonPreferences(bpy.types.AddonPreferences):
         if self.allow_remote_connections:
             warning = connection_box.column()
             warning.alert = True
-            warning.label(text="Remote clients can run Python.", icon='ERROR')
-            warning.label(text="No authentication or encryption.")
-            warning.label(text="Use a trusted LAN and a firewall.")
+            warning.label(text="Remote clients with the password can run Python.", icon='ERROR')
+            warning.label(text="No encryption: use a trusted LAN and a firewall.")
         connection_box.label(text="Disconnect and reconnect to apply changes.", icon='INFO')
+        connection_box.separator()
+        draw_login_preferences(connection_box, self)
         layout.separator()
 
         # Telemetry section
@@ -10593,14 +11056,17 @@ class BLENDERMCP_PT_Panel(bpy.types.Panel):
         # Connection
         box = layout.box()
         col = box.column()
+        server = getattr(bpy.types, "blendermcp_server", None)
         if scene.blendermcp_server_running:
-            server = getattr(bpy.types, "blendermcp_server", None)
             running_host = getattr(server, "host", "localhost")
             running_port = getattr(server, "port", addon_setting("port", 9876))
             col.label(text=f"Connected on {running_host}:{running_port}", icon='CHECKMARK')
             col.operator("blendermcp.stop_server", text="Disconnect", icon='X')
+            draw_login_notes(col, context, prefs, server)
         else:
             col.label(text="Not connected", icon='RADIOBUT_OFF')
+            if getattr(server, "start_error", None):
+                _draw_wrapped(col, context, f"Could not start: {server.start_error}")
             if prefs is not None:
                 col.prop(prefs, "port")
             col.operator("blendermcp.start_server", text="Connect to MCP server", icon='PLAY')
@@ -10822,6 +11288,9 @@ class BLENDERMCP_OT_StartServer(bpy.types.Operator):
         # Start the server
         server.start()
         scene.blendermcp_server_running = server.running
+        if not server.running:
+            self.report({'ERROR'}, f"Could not start: {server.start_error}")
+            return {'CANCELLED'}
 
         return {'FINISHED'}
 
@@ -11125,6 +11594,7 @@ def register():
         bpy.utils.register_class(cls)
     for cls in OLD_SETTINGS_CLASSES:
         bpy.utils.register_class(cls)
+    bpy.utils.register_class(BLENDERMCP_OT_ConnectionPassword)
     # The RenderBoy credit loads when the panel is first drawn.
     _renderboy_stop.clear()
     _renderboy_ui["refreshed_at"] = float("-inf")
@@ -11151,6 +11621,7 @@ def unregister():
     bpy.utils.unregister_class(BLENDERMCP_OT_StopServer)
     bpy.utils.unregister_class(BLENDERMCP_OT_OpenTerms)
     renderboy_shutdown()
+    bpy.utils.unregister_class(BLENDERMCP_OT_ConnectionPassword)
     for cls in OLD_SETTINGS_CLASSES:
         bpy.utils.unregister_class(cls)
     for cls in RENDERBOY_CLASSES:
