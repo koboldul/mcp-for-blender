@@ -1,6 +1,6 @@
 {
   "name": "mcp-for-blender",
-  "version": "2.1.1",
+  "version": "3.0.0",
   "description": "Community open-source Blender integration for Codex (not affiliated with the Blender Foundation).",
   "author": {
     "name": "Siddharth Ahuja"

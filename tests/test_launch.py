@@ -99,7 +99,7 @@ def test_no_message_sends_people_to_another_copy():
 
 @pytest.mark.parametrize("name", [
     "README.md", "install.sh", "install.ps1",
-    "integrations/codex/plugins/mcp-for-blender/.mcp.json",
+    "integrations/claude/mcp-for-blender/README.md", "integrations/codex/plugins/mcp-for-blender/.mcp.json",
 ])
 def test_every_documented_start_names_this_copy(name):
     text = (REPO_ROOT / name).read_text(encoding="utf-8")

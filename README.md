@@ -680,6 +680,8 @@ This points your AI apps at the new version and installs the Blender addon that 
 
 **3.** In Blender: restart it, or **Preferences → Add-ons** → disable and re-enable **Interface: MCP for Blender**, then click **Start MCP Server** again.
 
+**What's different from the original:** the addon only accepts servers that can [log in](#login), and [safe mode](#safe-mode) is on, so some scripts that used to run are now refused. This copy's versions start at 3.0, so the original's `update` command leaves this addon alone. Its `setup` and `install-addon` commands don't: they put the original addon back.
+
 **Settings you typed in by hand:** without a version, the address means this copy's newest code. uvx looks it up at every start, so that needs a network connection. To keep one version, add its commit: `git+https://github.com/koboldul/mcp-for-blender@<commit>`.
 
 **Running this copy from a folder:** update the folder (for example with `git pull`) and restart your MCP client. Then update the addon with the command below. The first time, use `setup` instead of `update`.
