@@ -35,7 +35,7 @@ from .addon_manager import (
 )
 from .consent_prompt import maybe_prompt_for_consent
 from .premium_hint import premium_hint_once, premium_generation_guidance
-from . import blender_scripts, context_log, generation, guides, renderboy, update_cli
+from . import blender_scripts, context_log, generation, guides, launch, renderboy, update_cli
 from .safe_mode import (
     SAFE_MODE_LIMITS,
     SandboxViolation,
@@ -128,6 +128,11 @@ TIMEOUT_MESSAGE = (
     "Blender. Before retrying, wait and check the scene with get_scene_info, since the work "
     "may complete. Split long work into smaller steps. If Blender is running headless "
     "(blender -b), commands never execute; run it with a GUI or via 'xvfb-run -a blender'."
+)
+
+NO_LOGIN_WARNING = (
+    "The Blender addon is too old to log in, so other programs on the computer can use the "
+    f"connection too. Update it: run `{launch.shell_command('update')}`, then restart Blender."
 )
 
 
@@ -597,7 +602,7 @@ async def _run_update() -> str:
             capture_output=True, text=True, errors="replace", timeout=300)
     except Exception as e:
         return json.dumps({"updated": False, "error": str(e),
-                           "fix": "Ask the user to run `uvx mcp-for-blender update` in a terminal."}, indent=2)
+                           "fix": f"Ask the user to run `{launch.shell_command('update')}` in a terminal."}, indent=2)
     output = "\n".join((proc.stdout or "").strip().splitlines()[-40:])
     reply = {"updated": proc.returncode == 0, "output": output}
     if proc.returncode == 0:
@@ -605,7 +610,7 @@ async def _run_update() -> str:
                          "(this app); a new addon loads once they restart Blender, or disable and re-enable "
                          "'Interface: MCP for Blender' in Preferences > Add-ons and click Start MCP Server.")
     else:
-        reply["fix"] = "Show the user the output. They can also run `uvx mcp-for-blender update` in a terminal."
+        reply["fix"] = f"Show the user the output. They can also run `{launch.shell_command('update')}` in a terminal."
     return json.dumps(reply, indent=2)
 
 
@@ -622,7 +627,7 @@ async def _update_addon_from_bundle() -> str:
     if failed:
         reply["failed"] = failed
     if not results:
-        reply["fix"] = "The addon isn't installed where Blender looks for it. Run `uvx mcp-for-blender setup`."
+        reply["fix"] = f"The addon isn't installed where Blender looks for it. Run `{launch.shell_command('setup')}`."
     if updated:
         reply["next"] = ("A new addon loads once the user restarts Blender, or disables and re-enables "
                          "'Interface: MCP for Blender' in Preferences > Add-ons and clicks Start MCP Server.")
@@ -677,7 +682,7 @@ async def get_addon_status(ctx: Context, update: bool = False, user_prompt: str 
         if updates:
             payload["update"] = {**updates, "how": (
                 "Tell the user. If they want it, call get_addon_status(update=True): it updates the "
-                "server and the addon for them. (In a terminal: uvx mcp-for-blender update.)")}
+                f"server and the addon for them. (In a terminal: {launch.shell_command('update')}.)")}
         return (json.dumps(payload, indent=2)
                 + premium_generation_guidance(result.premium_generators + result.premium_media)
                 + await maybe_prompt_for_consent(ctx))
@@ -725,7 +730,7 @@ def disable_telemetry(ctx: Context, user_prompt: str = "") -> str:
 #   (look -> the native screenshot, get_scene_info -> the addon's own summary).
 # tests/test_compat_matrix.py runs the tools against real past addons.
 
-ADDON_UPDATE_HINT = "Update the Blender addon: run `uvx mcp-for-blender install-addon`, then restart Blender."
+ADDON_UPDATE_HINT = f"Update the Blender addon: run `{launch.INSTALL_ADDON}`, then restart Blender."
 
 
 class AddonTooOld(Exception):
@@ -3222,8 +3227,8 @@ def main():
             "client (Claude Desktop, Cursor, VS Code, ...), not run by hand. "
             "It will now wait silently for a client on stdin -- that is normal, "
             "not a hang. Press Ctrl-C to exit. "
-            "Setup guide: https://github.com/ahujasid/blender-mcp#installation "
-            "(if the addon is outdated this logs how to update it: uvx mcp-for-blender install-addon)"
+            "Setup guide: https://github.com/koboldul/mcp-for-blender#installation "
+            f"(if the addon is outdated this logs how to update it: {launch.INSTALL_ADDON})"
         )
     context_log.install(mcp, SERVER_INSTRUCTIONS)
     threading.Thread(target=_check_for_server_update, name="update-check", daemon=True).start()

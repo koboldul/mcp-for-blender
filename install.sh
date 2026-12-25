@@ -1,14 +1,18 @@
 #!/bin/sh
 # MCP for Blender installer for macOS and Linux.
 #
-#   curl -LsSf https://www.mcp-for-blender.com/install.sh | sh
+#   curl -LsSf https://raw.githubusercontent.com/koboldul/mcp-for-blender/main/install.sh | sh
 #
 # Installs uv (with its official installer) if it's missing, then runs
-# `uvx mcp-for-blender setup`, which configures your MCP clients and the
-# Blender addon. Arguments are passed to setup:
+# `mcp-for-blender setup`, which configures your MCP clients and the
+# Blender addon. uv needs git to download this copy. Arguments are passed
+# to setup:
 #
 #   curl -LsSf .../install.sh | sh -s -- --dry-run
 set -eu
+
+# The package on PyPI is the original project's, without this copy's fixes.
+SOURCE="git+https://github.com/koboldul/mcp-for-blender"
 
 find_uvx() {
     if command -v uvx >/dev/null 2>&1; then
@@ -38,7 +42,7 @@ if ! UVX=$(find_uvx); then
         exit 1
     fi
     if ! UVX=$(find_uvx); then
-        echo "uv installed, but uvx wasn't found. Open a new terminal and run: uvx mcp-for-blender setup" >&2
+        echo "uv installed, but uvx wasn't found. Open a new terminal and run: uvx --from $SOURCE mcp-for-blender setup" >&2
         exit 1
     fi
 fi
@@ -50,12 +54,10 @@ export PATH
 # uvx shows nothing while it downloads the package, which can take a while.
 echo "Downloading MCP for Blender. The first run can take a minute..."
 
-# --refresh-package: check PyPI now, so a release from minutes ago isn't
-# missed because uv cached the package list.
 # Piped into sh, this script is stdin, so setup reads its answers from the
 # terminal instead. With no terminal at all, it configures everything it finds.
 if (: </dev/tty) 2>/dev/null; then
-    exec "$UVX" --refresh-package mcp-for-blender mcp-for-blender@latest setup "$@" </dev/tty
+    exec "$UVX" --from "$SOURCE" mcp-for-blender setup "$@" </dev/tty
 else
-    exec "$UVX" --refresh-package mcp-for-blender mcp-for-blender@latest setup --yes "$@"
+    exec "$UVX" --from "$SOURCE" mcp-for-blender setup --yes "$@"
 fi

@@ -1,15 +1,17 @@
 # MCP for Blender installer for Windows.
 #
-#   powershell -ExecutionPolicy ByPass -c "irm https://www.mcp-for-blender.com/install.ps1 | iex"
+#   powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/koboldul/mcp-for-blender/main/install.ps1 | iex"
 #
 # Installs uv (with its official installer) if it's missing, then runs
-# `uvx mcp-for-blender setup`, which configures your MCP clients and the
-# Blender addon.
+# `mcp-for-blender setup`, which configures your MCP clients and the
+# Blender addon. uv needs git to download this copy.
 
 # Wrapped in a function so `irm | iex` leaves nothing behind in the session,
 # and errors return instead of closing the user's PowerShell window.
 function Install-McpForBlender {
     $ErrorActionPreference = 'Stop'
+    # The package on PyPI is the original project's, without this copy's fixes.
+    $source = 'git+https://github.com/koboldul/mcp-for-blender'
 
     function Find-Uvx {
         $cmd = Get-Command uvx -ErrorAction SilentlyContinue
@@ -29,7 +31,7 @@ function Install-McpForBlender {
         powershell -ExecutionPolicy ByPass -c 'irm https://astral.sh/uv/install.ps1 | iex'
         $uvx = Find-Uvx
         if (-not $uvx) {
-            Write-Host 'uv installed, but uvx was not found. Open a new terminal and run: uvx mcp-for-blender setup' -ForegroundColor Red
+            Write-Host "uv installed, but uvx was not found. Open a new terminal and run: uvx --from $source mcp-for-blender setup" -ForegroundColor Red
             return
         }
     }
@@ -38,9 +40,7 @@ function Install-McpForBlender {
     $env:Path = "$(Split-Path $uvx);$env:Path"
     # uvx shows nothing while it downloads the package, which can take a while.
     Write-Host 'Downloading MCP for Blender. The first run can take a minute...'
-    # --refresh-package: check PyPI now, so a release from minutes ago isn't
-    # missed because uv cached the package list.
-    & $uvx --refresh-package mcp-for-blender mcp-for-blender@latest setup @args
+    & $uvx --from $source mcp-for-blender setup @args
 }
 
 Install-McpForBlender @args

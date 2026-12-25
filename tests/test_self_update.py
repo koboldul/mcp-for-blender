@@ -10,7 +10,7 @@ import types
 
 import pytest
 
-from blender_mcp import addon_manager, server, update_cli
+from blender_mcp import addon_manager, launch, server, update_cli
 
 BUNDLED = addon_manager.addon_release_key(addon_manager.get_bundled_addon_path().read_text(encoding="utf-8"))
 
@@ -66,8 +66,9 @@ def test_the_check_can_be_switched_off(tmp_path, monkeypatch):
     ('{"url": "file:///plugin/vendor/mcp_for_blender-2.6.3-py3-none-any.whl"}', False),  # the Claude plugin
     ('{"url": "file:///src/blender-mcp", "dir_info": {"editable": true}}', False),  # a checkout
 ])
-def test_only_a_server_from_pypi_is_updated_through_pypi(monkeypatch, direct_url, through_pypi):
+def test_only_a_server_from_pypi_is_updated_through_pypi(monkeypatch, tmp_path, direct_url, through_pypi):
     import importlib.metadata
+    monkeypatch.setattr(launch, "_FOLDER", tmp_path)  # installed, not run from this checkout
     dist = types.SimpleNamespace(read_text=lambda name: direct_url if name == "direct_url.json" else None)
     monkeypatch.setattr(importlib.metadata, "distribution", lambda name: dist)
     assert update_cli.updates_through_pypi() is through_pypi
@@ -90,7 +91,7 @@ def test_a_newer_server_on_pypi_is_offered(monkeypatch):
 @pytest.mark.parametrize("installed, offered", [
     ((BUNDLED[0], BUNDLED[1] - 1), True),   # an older addon, same protocol: only its version says so
     ((BUNDLED[0], BUNDLED[1]), False),      # the bundled release
-    ((BUNDLED[0], BUNDLED[1] + 1), False),  # newer, from the addon's own updater: never downgraded
+    ((BUNDLED[0], BUNDLED[1] + 1), False),  # newer: never downgraded
 ])
 def test_an_older_addon_is_offered_the_bundled_one(monkeypatch, installed, offered):
     monkeypatch.setattr(server, "_latest_server_release", None)
@@ -170,7 +171,7 @@ def test_an_update_never_runs_code_from_the_open_project(monkeypatch, tmp_path):
 
 
 def test_a_failed_update_is_reported_with_the_terminal_fallback(monkeypatch):
-    monkeypatch.setattr(update_cli, "updates_through_pypi", lambda: True)
+    monkeypatch.setattr(launch, "source", lambda: None)
     monkeypatch.setattr(server.subprocess, "run",
                         lambda command, **kw: types.SimpleNamespace(returncode=1, stdout="uvx not found."))
     reply = json.loads(asyncio.run(server.get_addon_status(None, update=True)))

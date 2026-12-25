@@ -10760,7 +10760,7 @@ class BLENDERMCP_PT_Panel(bpy.types.Panel):
         row.operator("wm.url_open", text="Join Discord", icon='URL').url = DISCORD_URL
 
         layout.separator()
-        draw_addon_update(layout)
+        layout.label(text="Addon " + ".".join(str(part) for part in ADDON_VERSION))
 
 # Operator to set Hyper3D API Key
 class BLENDERMCP_OT_SetFreeTrialHyper3DAPIKey(bpy.types.Operator):
@@ -10844,157 +10844,6 @@ class BLENDERMCP_OT_StopServer(bpy.types.Operator):
         scene.blendermcp_server_running = False
 
         return {'FINISHED'}
-
-#region Addon updates
-
-# The addon updates itself from the open-source repo. An update is offered only
-# when main carries a strictly newer (version, protocol), so a local build that
-# is ahead of main is never "updated" backwards.
-ADDON_UPDATE_URL = "https://raw.githubusercontent.com/ahujasid/blender-mcp/main/addon.py"
-ADDON_CHANGES_URL = "https://github.com/ahujasid/blender-mcp/commits/main/addon.py"
-ADDON_UPDATE_CHECK_ENV = "BLENDERMCP_NO_UPDATE_CHECK"
-
-_ADDON_VERSION_RE = re.compile(r'"version":\s*\((\d+)\s*,\s*(\d+)(?:\s*,\s*(\d+))?\s*\)')
-_ADDON_PROTOCOL_RE = re.compile(r"^ADDON_PROTOCOL_VERSION\s*=\s*(\d+)", re.MULTILINE)
-
-# status: idle | checking | current | available | installed | error
-_addon_update = {"status": "idle", "version": None, "source": None, "error": None}
-
-
-def addon_release_key(source):
-    """(major, minor, patch, protocol) of an addon.py's text, or None if it isn't one."""
-    bl_info_at = source.find("bl_info = {")
-    if bl_info_at < 0 or '"name": "MCP for Blender"' not in source[bl_info_at:bl_info_at + 200]:
-        return None
-    version = _ADDON_VERSION_RE.search(source, bl_info_at)
-    protocol = _ADDON_PROTOCOL_RE.search(source)
-    if not version or not protocol:
-        return None
-    return (int(version.group(1)), int(version.group(2)), int(version.group(3) or 0), int(protocol.group(1)))
-
-
-def addon_version_label(key):
-    major, minor, patch, _protocol = key
-    return f"{major}.{minor}.{patch}" if patch else f"{major}.{minor}"
-
-
-def _local_release_key():
-    return ADDON_VERSION + (0,) * (3 - len(ADDON_VERSION)) + (ADDON_PROTOCOL_VERSION,)
-
-
-def check_for_addon_update():
-    """Fetch addon.py from main and record whether it is newer. Runs off the main thread."""
-    _addon_update.update(status="checking", error=None)
-    try:
-        response = requests.get(ADDON_UPDATE_URL, timeout=15)
-        if response.status_code != 200:
-            raise RuntimeError(f"GitHub returned HTTP {response.status_code}")
-        source = response.text
-        remote = addon_release_key(source)
-        if remote is None:
-            raise RuntimeError("the file on GitHub is not an MCP for Blender addon")
-        compile(source, "addon.py", "exec")
-        if remote > _local_release_key():
-            _addon_update.update(status="available", version=remote, source=source)
-        else:
-            _addon_update.update(status="current", version=remote, source=None)
-    except Exception as e:
-        _addon_update.update(status="error", error=str(e), source=None)
-
-
-def _redraw_when_update_checked():
-    if _addon_update["status"] == "checking":
-        return 0.5
-    for window in bpy.context.window_manager.windows:
-        for area in window.screen.areas:
-            if area.type == 'VIEW_3D':
-                area.tag_redraw()
-    return None
-
-
-def _start_addon_update_check():
-    """Start a check from the main thread; the sidebar redraws when it lands."""
-    if _addon_update["status"] == "checking":
-        return
-    _addon_update["status"] = "checking"
-    threading.Thread(target=check_for_addon_update, name="blendermcp-update-check", daemon=True).start()
-    bpy.app.timers.register(_redraw_when_update_checked, first_interval=0.5)
-
-
-def _addon_update_check_on_startup():
-    if not bpy.app.background and not os.environ.get(ADDON_UPDATE_CHECK_ENV):
-        _start_addon_update_check()
-    return None  # one-shot timer
-
-
-def install_addon_update(target_path, source):
-    """Replace the addon file, keeping the old one beside it as .bak."""
-    if addon_release_key(source) is None:
-        raise ValueError("Refusing to install: not an MCP for Blender addon")
-    compile(source, "addon.py", "exec")
-    staged = target_path + ".new"
-    with open(staged, "w", encoding="utf-8", newline="") as f:
-        f.write(source)
-    shutil.copy2(target_path, target_path + ".bak")
-    os.replace(staged, target_path)
-
-
-def draw_addon_update(layout):
-    status = _addon_update["status"]
-    version = _addon_update["version"]
-    here = addon_version_label(_local_release_key())
-    if status == "available":
-        box = layout.box()
-        box.label(text=f"Update available: {addon_version_label(version)}", icon='IMPORT')
-        row = box.row()
-        row.scale_y = 1.3
-        row.operator("blendermcp.update_addon", text="Update addon", icon='FILE_REFRESH')
-        box.operator("wm.url_open", text="What's new", icon='URL').url = ADDON_CHANGES_URL
-    elif status == "installed":
-        box = layout.box()
-        box.label(text=f"Updated to {addon_version_label(version)}", icon='CHECKMARK')
-        box.label(text="Restart Blender to finish.", icon='BLANK1')
-    else:
-        row = layout.row(align=True)
-        text = {
-            "checking": f"Addon {here} · checking for updates…",
-            "current": f"Addon {here} · up to date",
-            "error": f"Addon {here} · couldn't check for updates",
-        }.get(status, f"Addon {here}")
-        row.label(text=text)
-        row.operator("blendermcp.check_addon_update", text="", icon='FILE_REFRESH')
-
-
-class BLENDERMCP_OT_CheckAddonUpdate(bpy.types.Operator):
-    bl_idname = "blendermcp.check_addon_update"
-    bl_label = "Check for Updates"
-    bl_description = "Check GitHub for a newer version of this addon"
-
-    def execute(self, context):
-        _start_addon_update_check()
-        return {'FINISHED'}
-
-
-class BLENDERMCP_OT_UpdateAddon(bpy.types.Operator):
-    bl_idname = "blendermcp.update_addon"
-    bl_label = "Update Addon"
-    bl_description = "Download the latest addon from GitHub and install it. Takes effect after a restart"
-
-    def execute(self, context):
-        source = _addon_update["source"]
-        if _addon_update["status"] != "available" or not source:
-            self.report({'WARNING'}, "No update is ready to install")
-            return {'CANCELLED'}
-        try:
-            install_addon_update(os.path.abspath(__file__), source)
-        except Exception as e:
-            self.report({'ERROR'}, f"Update failed, nothing was changed: {e}")
-            return {'CANCELLED'}
-        _addon_update.update(status="installed", source=None)
-        self.report({'INFO'}, "MCP for Blender updated. Restart Blender to finish.")
-        return {'FINISHED'}
-
-#endregion
 
 # Operator to open Terms and Conditions
 class BLENDERMCP_OT_OpenTerms(bpy.types.Operator):
@@ -11270,8 +11119,6 @@ def register():
     bpy.utils.register_class(BLENDERMCP_OT_StartServer)
     bpy.utils.register_class(BLENDERMCP_OT_StopServer)
     bpy.utils.register_class(BLENDERMCP_OT_OpenTerms)
-    bpy.utils.register_class(BLENDERMCP_OT_CheckAddonUpdate)
-    bpy.utils.register_class(BLENDERMCP_OT_UpdateAddon)
     for cls in PREMIUM_CLASSES:
         bpy.utils.register_class(cls)
     for cls in RENDERBOY_CLASSES:
@@ -11281,9 +11128,6 @@ def register():
     # The RenderBoy credit loads when the panel is first drawn.
     _renderboy_stop.clear()
     _renderboy_ui["refreshed_at"] = float("-inf")
-
-    # Off the register path: no network until Blender has finished starting.
-    bpy.app.timers.register(_addon_update_check_on_startup, first_interval=5.0)
 
     # Add-on registration can run before Blender has a stable UI/scene context.
     # Defer socket startup and retry after startup-file or .blend loads.
@@ -11306,11 +11150,6 @@ def unregister():
     bpy.utils.unregister_class(BLENDERMCP_OT_StartServer)
     bpy.utils.unregister_class(BLENDERMCP_OT_StopServer)
     bpy.utils.unregister_class(BLENDERMCP_OT_OpenTerms)
-    bpy.utils.unregister_class(BLENDERMCP_OT_CheckAddonUpdate)
-    bpy.utils.unregister_class(BLENDERMCP_OT_UpdateAddon)
-    for timer in (_addon_update_check_on_startup, _redraw_when_update_checked):
-        if bpy.app.timers.is_registered(timer):
-            bpy.app.timers.unregister(timer)
     renderboy_shutdown()
     for cls in OLD_SETTINGS_CLASSES:
         bpy.utils.unregister_class(cls)

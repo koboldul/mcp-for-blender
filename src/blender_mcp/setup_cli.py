@@ -5,6 +5,9 @@ Detects installed clients, adds a `blender` server entry that runs uvx by its
 absolute path (GUI apps don't inherit the terminal's PATH, hence `spawn uvx
 ENOENT`), installs the addon, and enables it by running Blender headless.
 
+Entries start the copy of the server that setup runs from (see launch.py). One
+that starts another copy is pointed at this one and otherwise kept as it is.
+
 Config files are merged, never replaced: other servers are kept and a .bak of
 the previous file is written beside it. Claude Code and Codex are configured
 through their own CLIs, which own those files.
@@ -27,14 +30,15 @@ try:
 except ModuleNotFoundError:  # Python 3.10
     tomllib = None
 
+from . import launch
 from .addon_manager import (
     blender_config_base,
     find_existing_addon_installs,
     install_addon,
 )
+from .launch import PACKAGE
 from .programs import find_program
 
-PACKAGE = "mcp-for-blender"
 OLD_PACKAGE = "blender-mcp"
 SERVER_NAME = "blender"
 # What the Codex plugin sets, so a plain Codex entry gets the same viewport
@@ -44,11 +48,33 @@ CODEX_PLUGIN_NAME = "mcp-for-blender"
 
 _NEW_RE = re.compile(r"(?<![\w-])mcp-for-blender(?![\w-])")
 _OLD_RE = re.compile(r"(?<![\w-])blender-mcp(?![\w-])")
+# The program an entry asks uvx for: this package, maybe with a version.
+_PROGRAM_RE = re.compile(rf"(?:{PACKAGE}|{OLD_PACKAGE})(?![\w-]).*")
+# uvx's own options, to find the program among its arguments. These are followed by a value:
+_VALUE_OPTIONS = frozenset("""
+    --from --with -w --with-editable --with-requirements --constraints -c --build-constraints -b --overrides --env-file
+    --python -p --python-platform --python-preference --torch-backend --directory --project --config-file --cache-dir
+    --index --default-index --index-url -i --extra-index-url --find-links -f --index-strategy --keyring-provider
+    --allow-insecure-host --upgrade-package -P --upgrade-group --reinstall-package --refresh-package --resolution
+    --prerelease --prerelease-package --fork-strategy --exclude-newer --exclude-newer-package --no-sources-package
+    --link-mode --config-setting -C --config-settings-package --no-build-isolation-package --no-build-package
+    --no-binary-package --color --preview-features
+""".split())
+# These stand alone:
+_LONE_OPTIONS = frozenset("""
+    --isolated --no-env-file --lfs --no-index --upgrade -U --reinstall --refresh --no-cache -n --no-sources
+    --compile-bytecode --no-build-isolation --no-build --no-binary --require-build-hashes --no-require-build-hashes
+    --managed-python --no-managed-python --no-python-downloads --system-certs --native-tls --offline --no-config
+    --no-progress --quiet -q --verbose -v --preview --no-preview
+""".split())
+# These name the packages that the program can use.
+_PACKAGE_OPTIONS = {"--from", "--with", "-w", "--with-editable"}
 
 # status values
 NEW = "new"                # no entry yet: add one
 CONFIGURED = "configured"  # already runs mcp-for-blender: leave it alone
-OUTDATED = "outdated"      # runs the old blender-mcp package: offer to update
+OUTDATED = "outdated"      # runs the old blender-mcp package or another copy: offer to update
+BY_HAND = "by hand"        # may run another copy, but setup can't change it without losing something
 UNREADABLE = "unreadable"  # config exists but isn't valid JSON: don't touch
 
 
@@ -68,8 +94,11 @@ class Client:
 @dataclass
 class ClientState:
     status: str
-    entry_key: str | None = None
+    # The entries that have this status.
+    entry_keys: list[str] = field(default_factory=list)
     detail: str = ""
+    # Entries the user has to check, whatever the status.
+    by_hand: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -326,37 +355,109 @@ def _servers_key(style: str) -> str:
     return {"vscode": "servers", "opencode": "mcp"}.get(style, "mcpServers")
 
 
-def server_entry(style: str, uvx: str) -> dict:
+def server_entry(style: str, uvx: str, args: list[str] | None = None) -> dict:
+    args = args or launch.uvx_args()
     if style == "vscode":
-        return {"type": "stdio", "command": uvx, "args": [PACKAGE]}
+        return {"type": "stdio", "command": uvx, "args": args}
     if style == "opencode":
-        return {"type": "local", "command": [uvx, PACKAGE], "enabled": True}
-    return {"command": uvx, "args": [PACKAGE]}
+        return {"type": "local", "command": [uvx, *args], "enabled": True}
+    return {"command": uvx, "args": args}
 
 
-def _entry_text(entry) -> str:
-    """The command line an entry runs, to tell which package it points at."""
+def _entry_words(entry) -> list[str]:
+    """The command line an entry runs, word by word."""
+    if isinstance(entry, str):  # a Codex entry as text, on Python 3.10
+        return [entry]
     if not isinstance(entry, dict):
-        return ""
+        return []
     parts = entry.get("command")
     parts = list(parts) if isinstance(parts, list) else [parts]
     args = entry.get("args")
     if isinstance(args, list):
         parts += args
-    return " ".join(str(p) for p in parts if p)
+    return [str(p) for p in parts if p]
+
+
+def _program_name(word: str) -> str:
+    return re.split(r"[\\/]", word)[-1].lower().removesuffix(".exe")
+
+
+def _uvx_arguments(entry) -> list[str] | None:
+    """What an entry passes to uvx, or None when something else starts it."""
+    words = _entry_words(entry)
+    if len(words) > 2 and _program_name(words[0]) == "cmd" and words[1].lower() == "/c":
+        words = words[2:]
+    return words[1:] if words and _program_name(words[0]) == "uvx" else None
+
+
+def _split_uvx_arguments(args: list[str]) -> tuple[list[tuple[str, list[str]]], list[str]] | None:
+    """uvx's own options, each as its name and all its words, then the program with
+    its arguments. None when an option is unknown: the word after it may be its value."""
+    options: list[tuple[str, list[str]]] = []
+    while args and args[0].startswith("-"):
+        name, equals, _ = args[0].partition("=")
+        if not equals and name not in _VALUE_OPTIONS | _LONE_OPTIONS:
+            return None
+        size = 2 if name in _VALUE_OPTIONS and not equals else 1
+        options.append((name, args[:size]))
+        args = args[size:]
+    return options, args
+
+
+def _with_this_copy(args: list[str]) -> list[str] | None:
+    """uvx's arguments changed to run this copy. The user's other options stay.
+    None when the arguments don't ask for this package's program."""
+    options, run = _split_uvx_arguments(args) or ([], [])
+    if not run or not _PROGRAM_RE.fullmatch(run[0]):
+        return None
+    kept = [word for name, words in options if name != "--from" for word in words]
+    return [*kept, *launch.uvx_args(), *run[1:]]
+
+
+def _what_it_runs(entry) -> str:
+    """The words of an entry that say what it runs. Another program's arguments, or
+    the folder it works in, can have this package's name too."""
+    args = _uvx_arguments(entry)
+    options, run = _split_uvx_arguments(args or []) or ([], [])
+    # A wrapper, such as mcp-proxy, is given the command that it runs.
+    if not run or any(_program_name(word) in ("uv", "uvx") for word in run[1:]):
+        return " ".join(_entry_words(entry))
+    return " ".join([*(word for name, words in options if name in _PACKAGE_OPTIONS for word in words), run[0]])
+
+
+def _updated_entry(style: str, uvx: str, entry) -> dict:
+    """The user's entry, running this copy. Only its command line changes."""
+    entry = entry if isinstance(entry, dict) else {}
+    fresh = server_entry(style, uvx, _with_this_copy(_uvx_arguments(entry) or []))
+    return {**fresh, **entry, **{k: fresh[k] for k in ("command", "args") if k in fresh}}
+
+
+def _entry_status(entry) -> str | None:
+    """Whether an entry runs this copy; None when it's an unrelated server."""
+    text = _what_it_runs(entry)
+    is_new = _NEW_RE.search(text)
+    if not is_new and not _OLD_RE.search(text):
+        return None
+    if launch.source() is None:
+        return CONFIGURED if is_new else OUTDATED
+    args = _uvx_arguments(entry)
+    updated = _with_this_copy(args) if args else None
+    if updated is None:
+        return BY_HAND
+    return CONFIGURED if updated == args else OUTDATED
 
 
 def servers_state(servers: dict) -> ClientState:
-    """Whether a client's server map already runs this package."""
-    old_key = None
+    """Whether a client's server map already runs this copy of the package."""
+    found: dict[str, list[str]] = {}
     for key, entry in servers.items():
-        text = _entry_text(entry)
-        if _NEW_RE.search(text):
-            return ClientState(CONFIGURED, key)
-        if _OLD_RE.search(text) and old_key is None:
-            old_key = key
-    if old_key is not None:
-        return ClientState(OUTDATED, old_key)
+        found.setdefault(_entry_status(entry), []).append(key)
+    by_hand = found.get(BY_HAND, [])
+    # With the package from PyPI, one entry under the new name is enough.
+    if OUTDATED in found and not (CONFIGURED in found and launch.source() is None):
+        return ClientState(OUTDATED, found[OUTDATED], by_hand=by_hand)
+    if CONFIGURED in found or by_hand:
+        return ClientState(CONFIGURED, found.get(CONFIGURED, by_hand), by_hand=by_hand)
     return ClientState(NEW)
 
 
@@ -367,6 +468,10 @@ def json_client_state(client: Client) -> ClientState:
         return ClientState(UNREADABLE, detail=str(e))
     servers = config.get(_servers_key(client.style))
     return servers_state(servers if isinstance(servers, dict) else {})
+
+
+def _quoted(keys: list[str]) -> str:
+    return ", ".join(f'"{key}"' for key in keys)
 
 
 def _free_key(servers: dict) -> str:
@@ -391,12 +496,9 @@ def configure_json_client(client: Client, uvx: str, state: ClientState) -> Clien
     elif not isinstance(servers, dict):
         return ClientResult(client, False, f'"{servers_key}" in {path} isn\'t an object; left it unchanged')
 
-    key = state.entry_key if state.status == OUTDATED else _free_key(servers)
-    entry = server_entry(client.style, uvx)
-    if state.status == OUTDATED and isinstance(servers.get(key), dict):
-        # Keep the user's env, enabled flag and so on; replace only the command.
-        entry = {**servers[key], **entry}
-    servers[key] = entry
+    keys = state.entry_keys if state.status == OUTDATED else [_free_key(servers)]
+    for key in keys:
+        servers[key] = _updated_entry(client.style, uvx, servers.get(key))
     if client.style == "opencode":
         config.setdefault("$schema", "https://opencode.ai/config.json")
 
@@ -413,7 +515,7 @@ def configure_json_client(client: Client, uvx: str, state: ClientState) -> Clien
         return ClientResult(client, False, f"Couldn't write {path}: {e}")
 
     verb = "Updated" if state.status == OUTDATED else "Added"
-    message = f'{verb} "{key}" in {path}'
+    message = f"{verb} {_quoted(keys)} in {path}"
     if had_comments:
         message += " (comments in that file were removed; the original is in the .bak)"
     return ClientResult(client, True, message, backup)
@@ -453,12 +555,13 @@ _TOML_SERVER_KEY_RE = re.compile(rf"^[ \t]*({_TOML_KEY})[ \t]*(?:\.|=[ \t]*\{{)"
 _TOML_ROOT_SERVER_KEY_RE = re.compile(rf"^[ \t]*mcp_servers[ \t]*\.[ \t]*({_TOML_KEY})[ \t]*[.=]", re.MULTILINE)
 
 
-def _codex_mcp_sections(text: str) -> dict[str, str]:
-    """{server name: its settings as text} for the mcp_servers in config.toml.
+def _codex_servers(text: str) -> dict:
+    """{server name: its settings} for the mcp_servers in config.toml.
 
     Read with tomllib where there is one (Python 3.11+). Python 3.10 falls back
     to a regex that knows the forms a hand-written config uses: [mcp_servers.<name>]
     tables, and inline tables or dotted keys under [mcp_servers] or at the top.
+    It gives each server's settings as text.
     """
     if tomllib is not None:
         try:
@@ -466,7 +569,7 @@ def _codex_mcp_sections(text: str) -> dict[str, str]:
         except tomllib.TOMLDecodeError:
             pass
         else:
-            return {name: json.dumps(body, default=str) for name, body in servers.items()} if isinstance(servers, dict) else {}
+            return servers if isinstance(servers, dict) else {}
 
     sections: dict[str, str] = {}
 
@@ -506,35 +609,45 @@ def codex_plugin_installed(env=None) -> bool:
 def codex_state(env=None) -> ClientState:
     env = os.environ if env is None else env
     if codex_plugin_installed(env):
-        return ClientState(CONFIGURED, CODEX_PLUGIN_NAME, detail="MCP for Blender plugin installed")
+        whose = "; it must be this copy's plugin" if launch.source() else ""
+        return ClientState(CONFIGURED, [CODEX_PLUGIN_NAME], detail=f"MCP for Blender plugin installed{whose}")
     try:
         text = (_codex_home(env) / "config.toml").read_text(encoding="utf-8")
     except FileNotFoundError:
         return ClientState(NEW)
     except OSError as e:
         return ClientState(UNREADABLE, detail=str(e))
-    old_key = None
-    for name, body in _codex_mcp_sections(text).items():
-        if _NEW_RE.search(body):
-            return ClientState(CONFIGURED, name)
-        if _OLD_RE.search(body) and old_key is None:
-            old_key = name
-    return ClientState(OUTDATED, old_key) if old_key else ClientState(NEW)
+    servers = _codex_servers(text)
+    state = servers_state(servers)
+    if state.status == OUTDATED and launch.source():
+        # `codex mcp add` writes the entry anew, so the user's own settings would be lost.
+        state.by_hand += [key for key in state.entry_keys if not _is_plain_codex_entry(servers[key])]
+        state.entry_keys = [key for key in state.entry_keys if key not in state.by_hand]
+        state.status = OUTDATED if state.entry_keys else CONFIGURED
+    return state
 
 
-def _run_cli(args: list[str]) -> tuple[bool, str]:
+def _is_plain_codex_entry(entry) -> bool:
+    """Whether an entry holds nothing but a command and what setup itself adds."""
+    if not isinstance(entry, dict) or not set(entry) <= {"command", "args", "env"}:
+        return False
+    env = entry.get("env", {})
+    return isinstance(env, dict) and env.items() <= CODEX_ENV.items()
+
+
+def _run_cli(args: list[str], stdin: str | None = None) -> tuple[bool, str]:
     # On Windows these are often npm's .cmd launchers, whose cmd.exe would look
     # for node in the current folder first.
     env = {**os.environ, "NoDefaultCurrentDirectoryInExePath": "1"}
     try:
-        proc = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=60, env=env)
+        proc = subprocess.run(args, input=stdin, capture_output=True, text=True, errors="replace", timeout=60, env=env)
     except (OSError, subprocess.TimeoutExpired) as e:
         return False, str(e)
     output = (proc.stdout + proc.stderr).strip()
     return proc.returncode == 0, output
 
 
-def _cli_server_names(client: Client, env=None) -> dict:
+def _cli_servers(client: Client, env=None) -> dict:
     """The servers Claude Code or Codex already has at user scope, by name."""
     env = os.environ if env is None else env
     try:
@@ -542,45 +655,80 @@ def _cli_server_names(client: Client, env=None) -> dict:
             config, _ = read_json_config(_claude_json_path(env))
             servers = config.get("mcpServers")
             return servers if isinstance(servers, dict) else {}
-        return _codex_mcp_sections((_codex_home(env) / "config.toml").read_text(encoding="utf-8"))
+        return _codex_servers((_codex_home(env) / "config.toml").read_text(encoding="utf-8"))
     except (ConfigError, OSError):
         return {}
 
 
-def _cli_key(client: Client, state: ClientState, env=None) -> str:
-    """The name to configure under. A new entry mustn't reuse the name of an
+def _cli_keys(client: Client, state: ClientState, env=None) -> list[str]:
+    """The names to configure under. A new entry mustn't reuse the name of an
     unrelated server: `claude mcp add` refuses it and `codex mcp add` overwrites it."""
     if state.status == OUTDATED:
-        return state.entry_key
-    return _free_key(_cli_server_names(client, env))
+        return state.entry_keys
+    return [_free_key(_cli_servers(client, env))]
 
 
-def _cli_commands(client: Client, uvx: str, state: ClientState, key: str | None = None) -> list[list[str]]:
-    if key is None:
-        key = state.entry_key if state.status == OUTDATED else SERVER_NAME
-    commands: list[list[str]] = []
+def _add_command(client: Client, uvx: str, key: str, args: list[str] | None = None) -> list[str]:
+    run = [uvx, *(args or launch.uvx_args())]
     if client.kind == "claude-code":
-        if state.status == OUTDATED:
-            commands.append([client.cli_path, "mcp", "remove", "--scope", "user", key])
-        commands.append([client.cli_path, "mcp", "add", "--scope", "user", key, "--", uvx, PACKAGE])
-    else:
-        if state.status == OUTDATED:
-            commands.append([client.cli_path, "mcp", "remove", key])
-        env_flags = [flag for k, v in CODEX_ENV.items() for flag in ("--env", f"{k}={v}")]
-        commands.append([client.cli_path, "mcp", "add", key, *env_flags, "--", uvx, PACKAGE])
-    return commands
+        return [client.cli_path, "mcp", "add", "--scope", "user", key, "--", *run]
+    env_flags = [flag for k, v in CODEX_ENV.items() for flag in ("--env", f"{k}={v}")]
+    return [client.cli_path, "mcp", "add", key, *env_flags, "--", *run]
+
+
+def _run_commands(*commands: list[str], stdin: str | None = None) -> str:
+    """Run each in turn, stopping at a failure. Returns what went wrong, if anything."""
+    for command in commands:
+        ok, output = _run_cli(command, stdin)
+        if not ok:
+            return f"`{_shown(command)}` failed: {output or 'no output'}"
+    return ""
+
+
+def _shown(command: list[str]) -> str:
+    return " ".join([Path(command[0]).name, *command[1:]])
+
+
+def _update_cli_entry(client: Client, uvx: str, key: str, entry) -> str:
+    """Make one entry run this copy. Returns what went wrong, if anything."""
+    scope = ["--scope", "user"] if client.kind == "claude-code" else []
+    remove = [client.cli_path, "mcp", "remove", *scope]
+    if client.kind != "claude-code" or not _has_own_settings(entry):
+        args = _with_this_copy(_uvx_arguments(entry) or [])
+        return _run_commands([*remove, key], _add_command(client, uvx, key, args))
+
+    # `claude mcp add` can't set everything an entry may hold; `add-json` can. It reads the
+    # entry from stdin, so the user's values don't show up in the list of running programs.
+    # It refuses a name in use. The spare name makes sure one working entry always exists.
+    add = [client.cli_path, "mcp", "add-json", *scope]
+    spare = _free_key(_cli_servers(client))
+    problem = _run_commands([*add, spare, "-"], [*remove, key], [*add, key, "-"], [*remove, spare],
+                            stdin=json.dumps(_updated_entry("mcpServers", uvx, entry)))
+    return problem and f"{problem} (this needs Claude Code 2.1.327 or newer)"
+
+
+def _has_own_settings(entry) -> bool:
+    """Whether an entry holds anything besides what it starts, such as env."""
+    return isinstance(entry, dict) and any(entry[name] for name in entry.keys() - {"type", "command", "args"})
 
 
 def configure_cli_client(client: Client, uvx: str, state: ClientState) -> ClientResult:
-    key = _cli_key(client, state)
-    for command in _cli_commands(client, uvx, state, key):
-        ok, output = _run_cli(command)
-        if not ok:
-            shown = " ".join(Path(command[0]).name if i == 0 else a for i, a in enumerate(command))
-            return ClientResult(client, False, f"`{shown}` failed: {output or 'no output'}")
+    keys = _cli_keys(client, state)
+    if state.status == OUTDATED:
+        entries = _cli_servers(client)
+        problems = [problem for key in keys if (problem := _update_cli_entry(client, uvx, key, entries.get(key)))]
+    else:
+        problems = [problem for key in keys if (problem := _run_commands(_add_command(client, uvx, key)))]
+    if problems:
+        return ClientResult(client, False, "; ".join(problems))
     verb = "Updated" if state.status == OUTDATED else "Added"
-    where = "user scope, all projects" if client.kind == "claude-code" else "~/.codex/config.toml"
-    return ClientResult(client, True, f'{verb} "{key}" ({where})', key=key)
+    return ClientResult(client, True, f"{verb} {_quoted(keys)} ({_where(client)})", key=keys[0])
+
+
+def _where(client: Client) -> str:
+    """Where a client keeps its entries, for people to find them."""
+    return {"claude-code": "user scope, all projects", "codex": "~/.codex/config.toml"}.get(
+        client.kind, str(client.config_path))
 
 
 def client_state(client: Client) -> ClientState:
@@ -599,19 +747,15 @@ def configure_client(client: Client, uvx: str, state: ClientState) -> ClientResu
 
 def describe_change(client: Client, uvx: str, state: ClientState) -> str:
     """What configure_client would do, for --dry-run."""
-    if client.kind == "json":
-        if state.status == OUTDATED:
-            verb = f'update "{state.entry_key}"'
-        else:
-            try:
-                servers = read_json_config(client.config_path)[0].get(_servers_key(client.style))
-            except (ConfigError, OSError):
-                servers = None
-            verb = f'add "{_free_key(servers if isinstance(servers, dict) else {})}"'
-        return f"would {verb} in {client.config_path}"
-    return "would run: " + " && ".join(
-        " ".join([Path(c[0]).name, *c[1:]]) for c in _cli_commands(client, uvx, state, _cli_key(client, state))
-    )
+    if state.status == OUTDATED:
+        return f"would update {_quoted(state.entry_keys)} ({_where(client)})"
+    if client.kind != "json":
+        return "would run: " + _shown(_add_command(client, uvx, _cli_keys(client, state)[0]))
+    try:
+        servers = read_json_config(client.config_path)[0].get(_servers_key(client.style))
+    except (ConfigError, OSError):
+        servers = None
+    return f'would add "{_free_key(servers if isinstance(servers, dict) else {})}" in {client.config_path}'
 
 
 # ---------------------------------------------------------------------------
@@ -735,11 +879,10 @@ def safe_to_save_prefs(base: Path, version: tuple[int, int]) -> bool:
 
 
 def enable_addon_headless(executable: str, module: str) -> tuple[bool, str]:
-    env = {**os.environ, "BLENDERMCP_NO_UPDATE_CHECK": "1"}
     try:
         proc = subprocess.run(
             [executable, "--background", "--python-expr", _ENABLE_SCRIPT, "--", module],
-            capture_output=True, text=True, errors="replace", timeout=180, env=env,
+            capture_output=True, text=True, errors="replace", timeout=180,
         )
     except (OSError, subprocess.TimeoutExpired) as e:
         return False, f"Couldn't run Blender: {e}"
@@ -827,6 +970,13 @@ _STATUS_LABEL = {
 }
 
 
+def _status_label(state: ClientState) -> str:
+    if state.status == OUTDATED and launch.source():
+        return "will update to start this copy"
+    detail = "check what it starts, see below" if state.by_hand else state.detail
+    return _STATUS_LABEL[state.status] + (f" ({detail})" if state.status == CONFIGURED and detail else "")
+
+
 def _parse_selection(answer: str, count: int) -> list[int] | None:
     """Indexes chosen by an answer like '', 'all', 'n', '1 3' or '1,3'."""
     answer = answer.strip().lower()
@@ -870,10 +1020,16 @@ def run_setup(dry_run: bool = False, assume_yes: bool = False, skip_addon: bool 
         print("Found:")
         width = max(len(c.name) for c, _ in states)
         for c, s in states:
-            label = _STATUS_LABEL[s.status]
-            if s.status == CONFIGURED and s.detail:
-                label += f" ({s.detail})"
-            print(f"  {c.name.ljust(width)}  {label}")
+            print(f"  {c.name.ljust(width)}  {_status_label(s)}")
+        print()
+
+    to_check = [f"{_quoted(s.by_hand)} for {c.name} ({_where(c)})" for c, s in states if s.by_hand]
+    if to_check:
+        print("Setup can't change these without risking your own settings, so check them yourself:")
+        for entry in to_check:
+            print(f"  {entry}")
+        print(f"  One that runs MCP for Blender has to start this copy: {launch.shell_command()}")
+        print("  If none of them does, add that command as a new server.")
         print()
 
     actionable = [(c, s) for c, s in states if s.status in (NEW, OUTDATED)]

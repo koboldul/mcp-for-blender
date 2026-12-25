@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from blender_mcp import setup_cli, update_cli
+from blender_mcp import launch, setup_cli, update_cli
 from blender_mcp.programs import find_program
 from blender_mcp.setup_cli import (
     CONFIGURED,
@@ -30,6 +30,19 @@ from blender_mcp.setup_cli import (
 )
 
 UVX = "/abs/bin/uvx"
+THIS_COPY = "/copies/mcp-for-blender"
+START_THIS_COPY = ["--from", THIS_COPY, "mcp-for-blender"]
+
+
+@pytest.fixture(autouse=True)
+def from_pypi(monkeypatch):
+    """Tests run as the package from PyPI unless they ask for `this_copy`."""
+    monkeypatch.setattr(launch, "source", lambda: None)
+
+
+@pytest.fixture
+def this_copy(from_pypi, monkeypatch):
+    monkeypatch.setattr(launch, "source", lambda: THIS_COPY)
 
 
 @pytest.fixture
@@ -101,7 +114,7 @@ def test_update_replaces_old_package_and_keeps_env(tmp_path):
     client = _client(path)
 
     state = json_client_state(client)
-    assert (state.status, state.entry_key) == (OUTDATED, "blender-mcp")
+    assert (state.status, state.entry_keys) == (OUTDATED, ["blender-mcp"])
     configure_json_client(client, UVX, state)
 
     entry = json.loads(path.read_text())["mcpServers"]["blender-mcp"]
@@ -164,7 +177,7 @@ def test_codex_state_reads_config_toml(tmp_path):
         '[mcp_servers.blender.env]\nBLENDER_PORT = "9876"\n'
     )
     state = codex_state(env)
-    assert (state.status, state.entry_key) == (OUTDATED, "blender")
+    assert (state.status, state.entry_keys) == (OUTDATED, ["blender"])
 
     (tmp_path / "config.toml").write_text('[mcp_servers."my blender"]\ncommand = "/x/uvx"\nargs = ["mcp-for-blender"]\n')
     assert codex_state(env).status == CONFIGURED
@@ -176,47 +189,54 @@ def test_codex_plugin_counts_as_configured(tmp_path):
     assert codex_state(env).status == CONFIGURED
 
 
-def test_codex_commands_carry_plugin_env():
+@pytest.fixture
+def ran(tmp_path, monkeypatch):
+    """The Claude Code and Codex commands setup runs; both start without any servers."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    commands = []
+    monkeypatch.setattr(setup_cli, "_run_cli", lambda args, stdin=None: (commands.append(args), (True, ""))[1])
+    return commands
+
+
+def test_codex_commands_carry_plugin_env(ran):
     client = Client("codex", "Codex", "codex", cli_path="/bin/codex")
-    [add] = setup_cli._cli_commands(client, UVX, ClientState(NEW))
-    assert add == ["/bin/codex", "mcp", "add", "blender", "--env", "BLENDER_MCP_APPS=1",
-                   "--env", "BLENDER_MCP_OPENAI_FORMS=1", "--", UVX, "mcp-for-blender"]
-    remove, add = setup_cli._cli_commands(client, UVX, ClientState(OUTDATED, "blender-mcp"))
+    setup_cli.configure_cli_client(client, UVX, ClientState(NEW))
+    assert ran == [["/bin/codex", "mcp", "add", "blender", "--env", "BLENDER_MCP_APPS=1",
+                    "--env", "BLENDER_MCP_OPENAI_FORMS=1", "--", UVX, "mcp-for-blender"]]
+    ran.clear()
+    setup_cli.configure_cli_client(client, UVX, ClientState(OUTDATED, ["blender-mcp"]))
+    remove, add = ran
     assert remove == ["/bin/codex", "mcp", "remove", "blender-mcp"]
     assert add[3] == "blender-mcp"
 
 
-def test_claude_code_uses_user_scope():
+def test_claude_code_uses_user_scope(ran):
     client = Client("claude-code", "Claude Code", "claude-code", cli_path="/bin/claude")
-    [add] = setup_cli._cli_commands(client, UVX, ClientState(NEW))
-    assert add == ["/bin/claude", "mcp", "add", "--scope", "user", "blender", "--", UVX, "mcp-for-blender"]
+    setup_cli.configure_cli_client(client, UVX, ClientState(NEW))
+    assert ran == [["/bin/claude", "mcp", "add", "--scope", "user", "blender", "--", UVX, "mcp-for-blender"]]
 
 
 def test_cli_clients_pick_a_free_name_beside_an_unrelated_blender(tmp_path):
     claude = Client("claude-code", "Claude Code", "claude-code", cli_path="/bin/claude")
     codex = Client("codex", "Codex", "codex", cli_path="/bin/codex")
     env = {"CLAUDE_CONFIG_DIR": str(tmp_path), "CODEX_HOME": str(tmp_path)}
-    assert setup_cli._cli_key(claude, ClientState(NEW), env) == "blender"
-    assert setup_cli._cli_key(codex, ClientState(NEW), env) == "blender"
+    assert setup_cli._cli_keys(claude, ClientState(NEW), env) == ["blender"]
+    assert setup_cli._cli_keys(codex, ClientState(NEW), env) == ["blender"]
 
     _write(tmp_path / ".claude.json", {"mcpServers": {"blender": {"command": "my-own-blender-tool"}}})
     (tmp_path / "config.toml").write_text('[mcp_servers.blender]\ncommand = "my-own-blender-tool"\n')
-    assert setup_cli._cli_key(claude, ClientState(NEW), env) == "blender-2"
-    assert setup_cli._cli_key(codex, ClientState(NEW), env) == "blender-2"
-    [add] = setup_cli._cli_commands(claude, UVX, ClientState(NEW), "blender-2")
-    assert add[5] == "blender-2"
+    assert setup_cli._cli_keys(claude, ClientState(NEW), env) == ["blender-2"]
+    assert setup_cli._cli_keys(codex, ClientState(NEW), env) == ["blender-2"]
 
     # Updating an old entry keeps its name.
-    assert setup_cli._cli_key(claude, ClientState(OUTDATED, "blender"), env) == "blender"
-    assert setup_cli._cli_key(codex, ClientState(OUTDATED, "blender"), env) == "blender"
+    assert setup_cli._cli_keys(claude, ClientState(OUTDATED, ["blender"]), env) == ["blender"]
+    assert setup_cli._cli_keys(codex, ClientState(OUTDATED, ["blender"]), env) == ["blender"]
 
 
-def test_cli_success_and_dry_run_report_the_name_used(tmp_path, monkeypatch):
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+def test_cli_success_and_dry_run_report_the_name_used(tmp_path, ran):
     _write(tmp_path / ".claude.json", {"mcpServers": {"blender": {"command": "my-own-blender-tool"}}})
     client = Client("claude-code", "Claude Code", "claude-code", cli_path="/bin/claude")
-    ran = []
-    monkeypatch.setattr(setup_cli, "_run_cli", lambda args: (ran.append(args), (True, ""))[1])
 
     assert '--scope user blender-2 --' in setup_cli.describe_change(client, UVX, ClientState(NEW))
     result = setup_cli.configure_cli_client(client, UVX, ClientState(NEW))
@@ -242,12 +262,9 @@ def toml_reader(request, monkeypatch):
 
 
 @pytest.mark.parametrize("form", sorted(_CODEX_HAND_WRITTEN))
-def test_codex_never_takes_a_hand_written_blender(form, toml_reader, tmp_path, monkeypatch):
-    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+def test_codex_never_takes_a_hand_written_blender(form, toml_reader, tmp_path, ran):
     (tmp_path / "config.toml").write_text(_CODEX_HAND_WRITTEN[form])
     client = Client("codex", "Codex", "codex", cli_path="/bin/codex")
-    ran = []
-    monkeypatch.setattr(setup_cli, "_run_cli", lambda args: (ran.append(args), (True, ""))[1])
 
     state = codex_state()
     assert state.status == NEW
@@ -263,7 +280,7 @@ def test_codex_state_reads_hand_written_installs(form, toml_reader, tmp_path):
     old = _CODEX_HAND_WRITTEN[form].replace('"/opt/mine.py"', '"blender-mcp"')
     (tmp_path / "config.toml").write_text(old)
     state = codex_state(env)
-    assert (state.status, state.entry_key) == (OUTDATED, "blender")
+    assert (state.status, state.entry_keys) == (OUTDATED, ["blender"])
     (tmp_path / "config.toml").write_text(old.replace("blender-mcp", "mcp-for-blender"))
     assert codex_state(env).status == CONFIGURED
 
@@ -273,7 +290,7 @@ def test_codex_regex_fallback_ignores_other_tables(monkeypatch):
     text = ('model = "x"\nprofile.blender = "y"\n[mcp_servers]\nstartup_timeout = 5\n'
             '"my blender" = { command = "x" }\n[profiles.blender]\nmodel = "y"\n'
             '[mcp_servers.other]\ncommand = "z"\n')
-    assert sorted(setup_cli._codex_mcp_sections(text)) == ["my blender", "other"]
+    assert sorted(setup_cli._codex_servers(text)) == ["my blender", "other"]
 
 
 def test_json_dry_run_reports_the_free_name(tmp_path):
@@ -281,6 +298,169 @@ def test_json_dry_run_reports_the_free_name(tmp_path):
     _write(path, {"mcpServers": {"blender": {"command": "my-own-blender-tool"}}})
     assert 'add "blender-2"' in setup_cli.describe_change(_client(path), UVX, ClientState(NEW))
     assert 'add "blender"' in setup_cli.describe_change(_client(tmp_path / "none.json"), UVX, ClientState(NEW))
+
+
+# --- a copy that isn't from PyPI ---------------------------------------------
+
+@pytest.mark.parametrize("style, entry", [
+    ("mcpServers", {"command": UVX, "args": START_THIS_COPY}),
+    ("vscode", {"type": "stdio", "command": UVX, "args": START_THIS_COPY}),
+    ("opencode", {"type": "local", "command": [UVX, *START_THIS_COPY], "enabled": True}),
+])
+def test_a_new_entry_starts_this_copy(this_copy, tmp_path, style, entry):
+    client = _client(tmp_path / "mcp.json", style)
+    assert configure_json_client(client, UVX, json_client_state(client)).ok
+    servers = json.loads(client.config_path.read_text())[setup_cli._servers_key(style)]
+    assert servers == {"blender": entry}
+    assert json_client_state(client).status == CONFIGURED
+
+
+@pytest.mark.parametrize("command, args, updated", [
+    ("uvx", ["mcp-for-blender"], START_THIS_COPY),
+    ("uvx", ["blender-mcp"], START_THIS_COPY),
+    ("/x/uvx", ["mcp-for-blender@2.7.0", "--port", "9877"], [*START_THIS_COPY, "--port", "9877"]),
+    ("uvx.exe", ["--python", "3.11", "mcp-for-blender"], ["--python", "3.11", *START_THIS_COPY]),
+    ("cmd", ["/c", "uvx", "mcp-for-blender"], START_THIS_COPY),
+    ("uvx", ["--from", "git+https://github.com/ahujasid/blender-mcp", "mcp-for-blender"], START_THIS_COPY),
+    ("uvx", ["--from=mcp-for-blender==2.6", "mcp-for-blender"], START_THIS_COPY),
+    ("uvx", ["--refresh-package", "mcp-for-blender", "mcp-for-blender"],
+     ["--refresh-package", "mcp-for-blender", *START_THIS_COPY]),
+    ("uvx", ["--offline", "--directory", "mcp-for-blender", "mcp-for-blender"],
+     ["--offline", "--directory", "mcp-for-blender", *START_THIS_COPY]),
+])
+def test_an_entry_for_another_copy_keeps_everything_but_the_copy(this_copy, tmp_path, command, args, updated):
+    path = tmp_path / "mcp.json"
+    mine = {"env": {"BLENDER_PORT": "9877"}, "timeout": 600}
+    _write(path, {"mcpServers": {"other": {"command": "uvx", "args": ["x"]},
+                                 "my blender": {"command": command, "args": args, **mine}}})
+    client = _client(path)
+    state = json_client_state(client)
+    assert (state.status, state.entry_keys) == (OUTDATED, ["my blender"])
+    configure_json_client(client, UVX, state)
+    assert json.loads(path.read_text())["mcpServers"] == {
+        "other": {"command": "uvx", "args": ["x"]}, "my blender": {"command": UVX, "args": updated, **mine}}
+    assert json_client_state(client).status == CONFIGURED
+
+
+@pytest.mark.parametrize("args", [
+    ["mcp-server-git", "--repository", "mcp-for-blender"],
+    ["mcp-server-git", "--repository", "/home/me/blender-mcp"],
+    ["--directory", "/home/me/mcp-for-blender", "mcp-server-git"],
+])
+def test_another_program_that_works_on_this_package_is_left_alone(this_copy, tmp_path, args):
+    path = tmp_path / "mcp.json"
+    git = {"command": "uvx", "args": args}
+    _write(path, {"mcpServers": {"git": git, "blender": {"command": "uvx", "args": ["mcp-for-blender"]}}})
+    client = _client(path)
+    configure_json_client(client, UVX, json_client_state(client))
+    assert json.loads(path.read_text())["mcpServers"] == {
+        "git": git, "blender": {"command": UVX, "args": START_THIS_COPY}}
+    assert servers_state({"git": git}).status == NEW
+
+
+def test_every_entry_of_a_setup_with_two_blenders_is_updated(this_copy, tmp_path):
+    path = tmp_path / "opencode.json"
+    old = {"type": "local", "command": ["uvx", "mcp-for-blender"]}
+    _write(path, {"mcp": {"blender": old, "blender-b": {**old, "enabled": False}}})
+    client = _client(path, "opencode")
+    configure_json_client(client, UVX, json_client_state(client))
+    servers = json.loads(path.read_text())["mcp"]
+    assert [entry["command"] for entry in servers.values()] == [[UVX, *START_THIS_COPY]] * 2
+    assert servers["blender-b"]["enabled"] is False  # one the user switched off stays off
+
+
+@pytest.mark.parametrize("command, args", [
+    ("docker", ["run", "-i", "mcp-for-blender"]),
+    ("npx", ["@modelcontextprotocol/server-filesystem", "/home/me/blender-mcp"]),
+    ("uvx", ["--not-an-option-yet", "mcp-for-blender", "mcp-server-git"]),
+    ("uvx", ["--from", "mcp-for-blender", "python", "-m", "blender_mcp"]),
+    ("uvx", ["mcp-proxy", "--port", "8096", "uvx", "mcp-for-blender"]),
+], ids=["docker", "folder", "unknown-option", "module", "wrapper"])
+def test_an_entry_setup_is_not_sure_about_is_left_for_the_user(
+        this_copy, tmp_path, monkeypatch, capsys, command, args):
+    path = tmp_path / "mcp.json"
+    _write(path, {"mcpServers": {"mine": {"command": command, "args": args}}})
+    before = path.read_text()
+    monkeypatch.setattr(setup_cli, "find_uvx", lambda: UVX)
+    monkeypatch.setattr(setup_cli, "detect_clients", lambda: [Client("cursor", "Cursor", "json", path)])
+    assert setup_cli.run_setup(assume_yes=True, skip_addon=True) == 0
+    assert path.read_text() == before
+    out = capsys.readouterr().out
+    assert f'"mine" for Cursor ({path})' in out
+    assert f"uvx --from {THIS_COPY} mcp-for-blender" in out
+
+
+class _ClaudeCode:
+    """`claude mcp`, keeping its servers in .claude.json. It can fail at one command."""
+
+    def __init__(self, path, fail_at=None):
+        self.path, self.fail_at, self.commands = path, fail_at, []
+
+    @property
+    def servers(self):
+        return json.loads(self.path.read_text())["mcpServers"]
+
+    def __call__(self, args, stdin=None):
+        self.commands.append(args)
+        if len(self.commands) == self.fail_at:
+            return False, "something broke"
+        servers, name = self.servers, args[5]
+        if args[2] == "remove":
+            del servers[name]
+        elif name in servers:
+            return False, f"MCP server {name} already exists in user config"
+        else:
+            servers[name] = json.loads(stdin) if args[2] == "add-json" else {"command": args[7], "args": args[8:]}
+        _write(self.path, {"mcpServers": servers})
+        return True, ""
+
+
+@pytest.fixture
+def claude_code(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+
+    def update(entry, fail_at=None):
+        _write(tmp_path / ".claude.json", {"mcpServers": {"blender": entry}})
+        claude = _ClaudeCode(tmp_path / ".claude.json", fail_at)
+        monkeypatch.setattr(setup_cli, "_run_cli", claude)
+        client = Client("claude-code", "Claude Code", "claude-code", cli_path="/bin/claude")
+        return setup_cli.configure_client(client, UVX, setup_cli.client_state(client)), claude
+    return update
+
+
+@pytest.mark.parametrize("mine", [{}, {"env": {}}, {"env": {"BLENDER_MCP_TOKEN": "private"}, "timeout": 600}])
+def test_claude_code_entries_keep_the_users_settings(this_copy, claude_code, mine):
+    result, claude = claude_code({"type": "stdio", "command": "uvx", "args": ["mcp-for-blender"], **mine})
+    assert result.ok
+    assert claude.servers.keys() == {"blender"}
+    entry = claude.servers["blender"]
+    assert (entry["command"], entry["args"]) == (UVX, START_THIS_COPY)
+    assert {name: entry[name] for name in mine if mine[name]} == {name: mine[name] for name in mine if mine[name]}
+    # Other programs on the computer can read a command line.
+    assert "private" not in str(claude.commands)
+
+
+@pytest.mark.parametrize("step", [1, 2, 3, 4])
+def test_a_claude_code_entry_survives_a_failure_at_any_step(this_copy, claude_code, step):
+    result, claude = claude_code({"command": "uvx", "args": ["mcp-for-blender"], "env": {"A": "b"}}, fail_at=step)
+    assert not result.ok and "something broke" in result.message
+    assert claude.servers and all(entry["env"] == {"A": "b"} for entry in claude.servers.values())
+
+
+def test_codex_entries_with_the_users_settings_are_left_for_the_user(this_copy, toml_reader, tmp_path, ran):
+    entry = '[mcp_servers.{}]\ncommand = "uvx"\nargs = ["mcp-for-blender", "--port", "9877"]\n'
+    (tmp_path / "config.toml").write_text(
+        entry.format("blender") + "tool_timeout_sec = 600\n"
+        + entry.format("blender-b") + '[mcp_servers.blender-b.env]\nBLENDER_MCP_APPS = "1"\n')
+    client = Client("codex", "Codex", "codex", cli_path="/bin/codex")
+    state = codex_state()
+    if toml_reader == "regex":  # it can't tell what else an entry holds
+        assert (state.status, sorted(state.by_hand)) == (CONFIGURED, ["blender", "blender-b"])
+        return
+    assert (state.status, state.entry_keys, state.by_hand) == (OUTDATED, ["blender-b"], ["blender"])
+    assert setup_cli.configure_client(client, UVX, state).ok
+    assert [args[2:4] for args in ran] == [["remove", "blender-b"], ["add", "blender-b"]]
+    assert ran[1][-6:] == [UVX, *START_THIS_COPY, "--port", "9877"]
 
 
 # --- detection ---------------------------------------------------------------

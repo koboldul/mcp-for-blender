@@ -2,20 +2,18 @@
 
 <img src="assets/logo-banner.svg" alt="MCP for Blender — Connect Blender to any LLM" width="480" />
 
-*formerly `blender-mcp` — the PyPI package is now [`mcp-for-blender`](https://pypi.org/project/mcp-for-blender/).*
-*Existing setups keep working; no config change is required. [Read more](https://github.com/ahujasid/mcp-for-blender/issues/366)*
+*A copy of [ahujasid/mcp-for-blender](https://github.com/ahujasid/mcp-for-blender) (formerly `blender-mcp`) with security fixes*
 
 Prompt-assisted 3D modeling, scene creation, and manipulation, driven by AI.
 
 **Disclaimer:** This is a third-party integration and not made by Blender
 
-The only official repository for this is [ahujasid/mcp-for-blender](https://github.com/ahujasid/mcp-for-blender). We do not distribute ZIP files from other accounts.
+The official project is [ahujasid/mcp-for-blender](https://github.com/ahujasid/mcp-for-blender). Its PyPI package and the installers on its website don't have this copy's fixes, so use the commands on this page.
 
 [![PyPI Downloads](https://static.pepy.tech/personalized-badge/blender-mcp?period=total&units=INTERNATIONAL_SYSTEM&left_color=BLACK&right_color=GREEN&left_text=downloads)](https://pepy.tech/projects/blender-mcp)
 [![Discord](https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white)](https://discord.gg/SNqPn4TcKQ)
 [![Website](https://img.shields.io/badge/Website-mcp--for--blender.com-black)](https://mcp-for-blender.com/)
 [![Sponsor](https://img.shields.io/badge/Sponsor-%E2%9D%A4-EA4AAA?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ahujasid)
-[![PyPI Version](https://img.shields.io/pypi/v/mcp-for-blender?color=blue)](https://pypi.org/project/mcp-for-blender/)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
 <a href="https://trendshift.io/repositories/14834?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-14834" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/14834" alt="ahujasid%2Fblender-mcp | Trendshift" width="250" height="55"/></a> <a href="https://trendshift.io/repositories/14834?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-14834" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/14834/daily?language=Python" alt="ahujasid%2Fmcp-for-blender | Trendshift" width="250" height="55"/></a>
@@ -40,32 +38,33 @@ The only official repository for this is [ahujasid/mcp-for-blender](https://gith
 > required**. New installs should use `mcp-for-blender`.
 > [What changed and why](https://github.com/ahujasid/mcp-for-blender/issues/366)
 
-**One command** sets up your AI apps and the Blender addon:
+**One command** sets up your AI apps and the Blender addon. It needs [git](https://git-scm.com/downloads), which downloads this copy:
 
 **macOS / Linux**
 
 ```bash
-curl -LsSf https://www.mcp-for-blender.com/install.sh | sh
+curl -LsSf https://raw.githubusercontent.com/koboldul/mcp-for-blender/main/install.sh | sh
 ```
 
 **Windows** (PowerShell)
 
 ```powershell
-irm https://www.mcp-for-blender.com/install.ps1 | iex
+irm https://raw.githubusercontent.com/koboldul/mcp-for-blender/main/install.ps1 | iex
 ```
 
-From Command Prompt instead: `powershell -c "irm https://www.mcp-for-blender.com/install.ps1 | iex"`
+From Command Prompt instead: `powershell -c "irm https://raw.githubusercontent.com/koboldul/mcp-for-blender/main/install.ps1 | iex"`
 
-Prefer not to run a script, or Windows Defender blocked it? Install uv with winget, open a new terminal, then run setup:
+Prefer not to run a script, or Windows Defender blocked it? Install uv and git with winget, open a new terminal, then run setup:
 
 ```powershell
 winget install --id=astral-sh.uv -e
-uvx mcp-for-blender setup
+winget install --id=Git.Git -e
+uvx --from git+https://github.com/koboldul/mcp-for-blender mcp-for-blender setup
 ```
 
-Already have uv? Run `uvx mcp-for-blender setup` instead.
+Already have uv? Run `uvx --from git+https://github.com/koboldul/mcp-for-blender mcp-for-blender setup` instead.
 
-It installs [uv](https://docs.astral.sh/uv/) if needed, finds the MCP clients on your machine (Claude Desktop, Claude Code, Codex, Cursor, VS Code, Devin Desktop/Windsurf, OpenCode, Antigravity), and lets you pick which to set up. Then it installs the Blender addon and enables it. Your existing config is kept: it only adds a `blender` entry and saves a `.bak` of each file it changes.
+It installs [uv](https://docs.astral.sh/uv/) if needed, finds the MCP clients on your machine (Claude Desktop, Claude Code, Codex, Cursor, VS Code, Devin Desktop/Windsurf, OpenCode, Antigravity), and lets you pick which to set up. Then it installs the Blender addon and enables it. Your existing config is kept: it only adds a `blender` entry, or points the one you have at this copy, and saves a `.bak` of each file it changes.
 
 Then **fully quit and reopen your AI app** (on Windows, quit it from the system tray), open Blender, and ask it to build something. The addon starts its server when Blender opens.
 
@@ -102,7 +101,7 @@ powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | ie
     "mcpServers": {
         "blender": {
             "command": "uvx",
-            "args": ["mcp-for-blender"]
+            "args": ["--from", "git+https://github.com/koboldul/mcp-for-blender", "mcp-for-blender"]
         }
     }
 }
@@ -113,7 +112,7 @@ powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | ie
 <summary><b>Claude Code</b></summary>
 
 ```bash
-claude mcp add blender uvx mcp-for-blender
+claude mcp add --scope user blender -- uvx --from git+https://github.com/koboldul/mcp-for-blender mcp-for-blender
 ```
 </details>
 
@@ -121,7 +120,7 @@ claude mcp add blender uvx mcp-for-blender
 <summary><b>Codex</b></summary>
 
 ```bash
-codex mcp add blender -- uvx mcp-for-blender
+codex mcp add blender -- uvx --from git+https://github.com/koboldul/mcp-for-blender mcp-for-blender
 ```
 </details>
 
@@ -134,7 +133,7 @@ See [MCP Client Setup](#mcp-client-setup) below for per-client instructions and 
 **3. Install the Blender addon**
 
 ```bash
-uvx mcp-for-blender install-addon
+uvx --from git+https://github.com/koboldul/mcp-for-blender mcp-for-blender install-addon
 ```
 
 Then in Blender: **Edit → Preferences → Add-ons** → enable **Interface: MCP for Blender**.
@@ -223,21 +222,22 @@ The quickest way is the one-line installer. It installs uv, configures your MCP 
 
 ```bash
 # macOS / Linux
-curl -LsSf https://www.mcp-for-blender.com/install.sh | sh
+curl -LsSf https://raw.githubusercontent.com/koboldul/mcp-for-blender/main/install.sh | sh
 ```
 
 ```powershell
 # Windows (PowerShell)
-irm https://www.mcp-for-blender.com/install.ps1 | iex
+irm https://raw.githubusercontent.com/koboldul/mcp-for-blender/main/install.ps1 | iex
 ```
 
-Already have uv? Run `uvx mcp-for-blender setup` instead. On Windows, `winget install --id=astral-sh.uv -e` installs uv without running a script. See [Quickstart](#quickstart) for what it changes. The rest of this section covers manual setup.
+Already have uv? Run `uvx --from git+https://github.com/koboldul/mcp-for-blender mcp-for-blender setup` instead. On Windows, `winget install --id=astral-sh.uv -e` installs uv without running a script. See [Quickstart](#quickstart) for what it changes. The rest of this section covers manual setup.
 
 ### Prerequisites
 
 - **Blender** 3.0 or newer
 - **Python** 3.10 or newer
 - **uv** package manager
+- **[git](https://git-scm.com/downloads)**, which uv uses to download this copy
 
 <details>
 <summary><b>Installing uv, per platform</b></summary>
@@ -286,6 +286,7 @@ MCP clients started from a GUI (Claude Desktop, Cursor, VS Code from the Dock/St
 
 - Find uvx's full path — `which uvx` (macOS/Linux) or `where uvx` (Windows) — and use it as `"command"`, e.g. `/opt/homebrew/bin/uvx` or `C:\Users\<you>\.local\bin\uvx.exe`.
 - On Windows, don't wrap it as `cmd /c uvx`. `cmd` looks in the current folder first, and AI apps often start the server inside the project you have open, so a downloaded project could run its own `uvx.exe`. Use the full path.
+- `Git executable not found` means that the client can't find git. Install it, or [run this copy from a folder](#upgrading-existing-users), which doesn't need git.
 - After any PATH or config change, **fully quit and relaunch** the client (Windows: quit from the system tray, not just the window; macOS: <kbd>Cmd</kbd>+<kbd>Q</kbd>).
 
 ### Pin the Python version
@@ -299,7 +300,7 @@ uv chooses which Python runs the server. On machines with conda (auto-activated 
     "mcpServers": {
         "blender": {
             "command": "uvx",
-            "args": ["--python", "3.11", "mcp-for-blender"],
+            "args": ["--python", "3.11", "--from", "git+https://github.com/koboldul/mcp-for-blender", "mcp-for-blender"],
             "env": { "UV_PYTHON_PREFERENCE": "only-managed" }
         }
     }
@@ -311,7 +312,7 @@ uv chooses which Python runs the server. On machines with conda (auto-activated 
 If a previous failed attempt keeps replaying after a fix, clear the cache:
 
 ```bash
-uv cache clean mcp-for-blender blender-mcp && uvx --refresh mcp-for-blender
+uv cache clean mcp-for-blender && uvx --refresh --from git+https://github.com/koboldul/mcp-for-blender mcp-for-blender
 ```
 
 ### Install without uv
@@ -319,7 +320,7 @@ uv cache clean mcp-for-blender blender-mcp && uvx --refresh mcp-for-blender
 On locked-down machines you can skip uvx entirely with [`pipx`](https://pipx.pypa.io), then point your client at the installed command:
 
 ```bash
-pipx install mcp-for-blender
+pipx install git+https://github.com/koboldul/mcp-for-blender
 pipx ensurepath          # then restart your shell / client
 ```
 
@@ -328,7 +329,7 @@ Use the resulting absolute path as `"command"` (find it with `which mcp-for-blen
 **Windows with Smart App Control:** it blocks the unsigned `mcp-for-blender.exe` launcher that uvx and pipx create (OS error 4551). Run the package through Python instead. Install Python from [python.org](https://www.python.org/downloads/windows/), whose `python.exe` is signed (version 3.11 or newer), then:
 
 ```powershell
-py -P -m pip install mcp-for-blender
+py -P -m pip install git+https://github.com/koboldul/mcp-for-blender
 py -P -m blender_mcp install-addon
 ```
 
@@ -344,6 +345,12 @@ Build the image from the repo root:
 
 ```bash
 docker build -t mcp-for-blender .
+```
+
+The container can't reach Blender's add-ons folder, so install the addon from the same folder on your own machine:
+
+```bash
+uvx --from . mcp-for-blender install-addon
 ```
 
 Then point your MCP client at it (the `-i` flag is required — the server talks to the client over stdin/stdout):
@@ -401,7 +408,7 @@ by side, since each MCP client entry can point at a different port with plain
 arguments instead of env vars:
 
 ```bash
-uvx mcp-for-blender --port 9877
+uvx --from git+https://github.com/koboldul/mcp-for-blender mcp-for-blender --port 9877
 ```
 
 In an MCP client config that means a second entry differing only in `args`:
@@ -409,8 +416,14 @@ In an MCP client config that means a second entry differing only in `args`:
 ```json
 {
   "mcpServers": {
-    "blender": { "command": "uvx", "args": ["mcp-for-blender"] },
-    "blender-b": { "command": "uvx", "args": ["mcp-for-blender", "--port", "9877"] }
+    "blender": {
+      "command": "uvx",
+      "args": ["--from", "git+https://github.com/koboldul/mcp-for-blender", "mcp-for-blender"]
+    },
+    "blender-b": {
+      "command": "uvx",
+      "args": ["--from", "git+https://github.com/koboldul/mcp-for-blender", "mcp-for-blender", "--port", "9877"]
+    }
   }
 }
 ```
@@ -455,9 +468,7 @@ Go to **Claude → Settings → Developer → Edit Config → `claude_desktop_co
     "mcpServers": {
         "blender": {
             "command": "uvx",
-            "args": [
-                "mcp-for-blender"
-            ]
+            "args": ["--from", "git+https://github.com/koboldul/mcp-for-blender", "mcp-for-blender"]
         }
     }
 }
@@ -469,7 +480,7 @@ Go to **Claude → Settings → Developer → Edit Config → `claude_desktop_co
 Use the Claude Code CLI to add the MCP for Blender server:
 
 ```bash
-claude mcp add blender uvx mcp-for-blender
+claude mcp add --scope user blender -- uvx --from git+https://github.com/koboldul/mcp-for-blender mcp-for-blender
 ```
 </details>
 
@@ -482,9 +493,11 @@ The Codex CLI, desktop app, and IDE extension all share the same config file (`~
 The plugin adds a live viewport inline in the chat (click an object to attach it to your next message), thumbnail pickers for Poly Haven, Sketchfab and Poly Pizza, and `@`-mentions for scene objects, materials and collections. It isn't in the Codex plugin directory yet, so add it from this repo:
 
 ```bash
-git clone https://github.com/ahujasid/blender-mcp.git
-codex plugin marketplace add ./blender-mcp/integrations/codex
+git clone https://github.com/koboldul/mcp-for-blender.git
+codex plugin marketplace add ./mcp-for-blender/integrations/codex
 ```
+
+The plugin starts this copy's newest code from GitHub, so it needs git and a network connection at every start. To keep one version, first add `@<commit>` to the address in `integrations/codex/plugins/mcp-for-blender/.mcp.json`.
 
 Then restart Codex, install **MCP for Blender** from the plugins directory, and ask it to use MCP for Blender in chat. Once it's running, the viewport opens in a side panel next to the conversation:
 
@@ -495,7 +508,7 @@ Then restart Codex, install **MCP for Blender** from the plugins directory, and 
 Register the server with the [Codex CLI](https://github.com/openai/codex):
 
 ```bash
-codex mcp add blender -- uvx mcp-for-blender
+codex mcp add blender -- uvx --from git+https://github.com/koboldul/mcp-for-blender mcp-for-blender
 ```
 
 Or add it by hand to `~/.codex/config.toml` (or `$CODEX_HOME/config.toml`):
@@ -503,10 +516,10 @@ Or add it by hand to `~/.codex/config.toml` (or `$CODEX_HOME/config.toml`):
 ```toml
 [mcp_servers.blender]
 command = "uvx"
-args = ["mcp-for-blender"]
+args = ["--from", "git+https://github.com/koboldul/mcp-for-blender", "mcp-for-blender"]
 ```
 
-Or in the **Codex desktop app**: **Settings → MCP servers → Add server** → name it `blender`, pick **STDIO**, enter `uvx mcp-for-blender` as the command, then **Save** and restart. If the app can't find `uvx`, use its full path instead — see [Make your client find uvx](#make-your-client-find-uvx).
+Or in the **Codex desktop app**: **Settings → MCP servers → Add server** → name it `blender`, pick **STDIO**, enter `uvx --from git+https://github.com/koboldul/mcp-for-blender mcp-for-blender` as the command, then **Save** and restart. If the app can't find `uvx`, use its full path instead — see [Make your client find uvx](#make-your-client-find-uvx).
 
 Check it registered with `codex mcp list` — the `blender` server should show as **enabled**. The tools become available the next time you start Codex.
 
@@ -515,13 +528,13 @@ To set [environment variables](#environment-variables) (e.g. a non-default Blend
 ```toml
 [mcp_servers.blender]
 command = "uvx"
-args = ["mcp-for-blender"]
+args = ["--from", "git+https://github.com/koboldul/mcp-for-blender", "mcp-for-blender"]
 env = { BLENDER_HOST = "localhost", BLENDER_PORT = "9876" }
 ```
 
 ### Cursor
 
-[![Install MCP Server](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/link/mcp%2Finstall?name=blender&config=eyJjb21tYW5kIjoidXZ4IG1jcC1mb3ItYmxlbmRlciJ9)
+[![Install MCP Server](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/link/mcp%2Finstall?name=blender&config=eyJjb21tYW5kIjoidXZ4IiwiYXJncyI6WyItLWZyb20iLCJnaXQraHR0cHM6Ly9naXRodWIuY29tL2tvYm9sZHVsL21jcC1mb3ItYmxlbmRlciIsIm1jcC1mb3ItYmxlbmRlciJdfQ%3D%3D)
 
 **macOS** — go to **Settings → MCP** and paste the following:
 
@@ -533,9 +546,7 @@ env = { BLENDER_HOST = "localhost", BLENDER_PORT = "9876" }
     "mcpServers": {
         "blender": {
             "command": "uvx",
-            "args": [
-                "mcp-for-blender"
-            ]
+            "args": ["--from", "git+https://github.com/koboldul/mcp-for-blender", "mcp-for-blender"]
         }
     }
 }
@@ -548,7 +559,7 @@ env = { BLENDER_HOST = "localhost", BLENDER_PORT = "9876" }
     "mcpServers": {
         "blender": {
             "command": "C:\\Users\\<you>\\.local\\bin\\uvx.exe",
-            "args": ["mcp-for-blender"]
+            "args": ["--from", "git+https://github.com/koboldul/mcp-for-blender", "mcp-for-blender"]
         }
     }
 }
@@ -562,7 +573,7 @@ env = { BLENDER_HOST = "localhost", BLENDER_PORT = "9876" }
 
 *Prerequisites*: Make sure you have [Visual Studio Code](https://code.visualstudio.com/) installed before proceeding.
 
-[![Install in VS Code](https://img.shields.io/badge/VS_Code-Install_mcp--for--blender_server-0098FF?style=flat-square&logo=visualstudiocode&logoColor=ffffff)](https://vscode.dev/redirect/mcp/install?name=blender&config=%7B%22command%22%3A%22uvx%22%2C%22args%22%3A%5B%22mcp-for-blender%22%5D%7D)
+[![Install in VS Code](https://img.shields.io/badge/VS_Code-Install_mcp--for--blender_server-0098FF?style=flat-square&logo=visualstudiocode&logoColor=ffffff)](https://vscode.dev/redirect/mcp/install?name=blender&config=%7B%22command%22%3A%22uvx%22%2C%22args%22%3A%5B%22--from%22%2C%22git%2Bhttps%3A%2F%2Fgithub.com%2Fkoboldul%2Fmcp-for-blender%22%2C%22mcp-for-blender%22%5D%7D)
 
 ### OpenCode
 
@@ -571,7 +582,7 @@ env = { BLENDER_HOST = "localhost", BLENDER_PORT = "9876" }
   "mcp": {
     "blender-mcp": {
       "type": "local",
-      "command": ["uvx", "mcp-for-blender"],
+      "command": ["uvx", "--from", "git+https://github.com/koboldul/mcp-for-blender", "mcp-for-blender"],
       "enabled": true,
       "environment": {
         "BLENDER_HOST": "localhost",
@@ -589,7 +600,7 @@ env = { BLENDER_HOST = "localhost", BLENDER_PORT = "9876" }
   "mcpServers": {
     "blender-mcp": {
       "command": "uvx",
-      "args": ["mcp-for-blender"],
+      "args": ["--from", "git+https://github.com/koboldul/mcp-for-blender", "mcp-for-blender"],
       "env": {
         "BLENDER_HOST": "localhost",
         "BLENDER_PORT": "9876"
@@ -603,17 +614,17 @@ env = { BLENDER_HOST = "localhost", BLENDER_PORT = "9876" }
 
 ## Installing the Blender Addon
 
-> `uvx mcp-for-blender setup` (see [Quickstart](#quickstart)) does all of this, including enabling the addon. The steps below are for doing it by hand.
+> `setup` (see [Quickstart](#quickstart)) does all of this, including enabling the addon. The steps below are for doing it by hand.
 
 **1. Recommended** — from a terminal, run:
 
 ```bash
-uvx mcp-for-blender install-addon
+uvx --from git+https://github.com/koboldul/mcp-for-blender mcp-for-blender install-addon
 ```
 
 This copies the addon into your Blender addons folder as `blender_mcp.py`. It prints where it wrote to, and keeps a `.bak` of any file it replaces.
 
-> Optional: `uvx mcp-for-blender addon-paths` lists detected Blender addons folders. Override the destination with `BLENDERMCP_ADDONS_DIR=/path/to/scripts/addons`.
+> Optional: `uvx --from git+https://github.com/koboldul/mcp-for-blender mcp-for-blender addon-paths` lists detected Blender addons folders. Override the destination with `BLENDERMCP_ADDONS_DIR=/path/to/scripts/addons`.
 
 **2.** Open Blender
 
@@ -629,25 +640,29 @@ Then open the **MCP for Blender** tab in Blender's sidebar (press `N` in the 3D 
 
 > For newcomers, go straight to [Quickstart](#quickstart). For existing users, see below.
 
-The server checks PyPI for a newer release once a day, in the background, and the AI tells you when the
-server or the Blender addon has an update. Say yes and it runs the update below for you; then do steps 2
-and 3. Set `BLENDERMCP_NO_UPDATE_CHECK=1` to switch the check off.
+This copy never updates itself, and it never downloads the original project's releases, because they don't have these fixes. `setup` saves the exact version it ran from in your AI apps' settings, so they keep starting that one.
 
-**1.** Or run it yourself:
+**1.** To get this copy's newest version, run `setup` again:
 
 ```bash
-uvx mcp-for-blender@latest update
+uvx --from git+https://github.com/koboldul/mcp-for-blender mcp-for-blender setup
 ```
 
-This updates the MCP server (refreshing uv's cached copy, or upgrading a `uv tool install`) and every installed copy of the Blender addon, keeping a `.bak` of each file it replaces. It never downgrades an addon that's newer than the release, and leaves alone a copy you've edited locally. Add `--dry-run` to see what it would change first.
-
-> Use `@latest` the first time: releases older than 2.1.7 don't have the `update` command, and uvx may still have one of those cached.
+This points your AI apps at the new version and installs the Blender addon that belongs to it, keeping a `.bak` of each file it replaces. Add `--dry-run` to see what it would change first.
 
 **2.** Restart your MCP client (Claude Desktop, Cursor, ...) so it starts the new server.
 
 **3.** In Blender: restart it, or **Preferences → Add-ons** → disable and re-enable **Interface: MCP for Blender**, then click **Start MCP Server** again.
 
-If a client is still set up with the old `blender-mcp` package name, `update` says so; `uvx mcp-for-blender setup` switches it over.
+**Settings you typed in by hand:** without a version, the address means this copy's newest code. uvx looks it up at every start, so that needs a network connection. To keep one version, add its commit: `git+https://github.com/koboldul/mcp-for-blender@<commit>`.
+
+**Running this copy from a folder:** update the folder (for example with `git pull`) and restart your MCP client. Then update the addon with the command below. The first time, use `setup` instead of `update`.
+
+```bash
+uvx --from /path/to/mcp-for-blender mcp-for-blender update
+```
+
+`update` brings every installed copy of the addon up to date with the server you run it from, and downloads nothing. It never downgrades a newer addon, and leaves alone a copy you've edited yourself.
 
 > **Note:** the MCP server never modifies your Blender addon files on its own. When it starts, it checks whether the installed addon is behind the bundled copy and logs how to update; `update` and `install-addon` are what actually write, and the AI runs `update` only when you ask it to. Trajectory capture still works on older loaded addons via an `execute_code` fallback.
 
@@ -987,7 +1002,7 @@ Telemetry is **opt-in**. Collection of your content is off by default and stays 
 **To turn off telemetry entirely**, including the minimal anonymous usage record, set an environment variable:
 
 ```bash
-DISABLE_TELEMETRY=true uvx mcp-for-blender
+DISABLE_TELEMETRY=true uvx --from git+https://github.com/koboldul/mcp-for-blender mcp-for-blender
 ```
 
 Or add it to your MCP config:
@@ -997,7 +1012,7 @@ Or add it to your MCP config:
     "mcpServers": {
         "blender": {
             "command": "uvx",
-            "args": ["mcp-for-blender"],
+            "args": ["--from", "git+https://github.com/koboldul/mcp-for-blender", "mcp-for-blender"],
             "env": {
                 "DISABLE_TELEMETRY": "true"
             }

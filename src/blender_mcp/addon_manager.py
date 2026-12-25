@@ -1,7 +1,7 @@
 """
 Bundle, install, and version-check the MCP for Blender addon.
 
-Existing users often update only the MCP server (`uvx mcp-for-blender`). This module:
+Existing users often update only the MCP server, not the addon. This module:
 1. Ships a bundled copy of addon.py inside the package
 2. Can copy it into Blender's user addons directory (`install-addon`)
 3. Handshake with a running addon to detect outdated installs
@@ -16,6 +16,8 @@ import shutil
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from .launch import INSTALL_ADDON
 
 logger = logging.getLogger("BlenderMCPServer")
 
@@ -74,7 +76,7 @@ class AddonStatusReport:
 
 
 _UPDATE_HINT = (
-    "Run `uvx mcp-for-blender install-addon` to update it, then in Blender: "
+    f"Run `{INSTALL_ADDON}` to update it, then in Blender: "
     "Preferences → Add-ons → disable and re-enable 'Interface: MCP for Blender' "
     "(or restart Blender) and click Start MCP Server."
 )
@@ -114,7 +116,7 @@ def check_addon_status_on_startup() -> AddonStatusReport:
                 reason="not_installed",
                 message=(
                     "MCP for Blender addon not found in any Blender addons folder. "
-                    "Run `uvx mcp-for-blender install-addon` to install it."
+                    f"Run `{INSTALL_ADDON}` to install it."
                 ),
             )
 
@@ -131,7 +133,7 @@ def check_addon_status_on_startup() -> AddonStatusReport:
                     f"MCP for Blender addon is installed for {installed_for} but not for "
                     f"Blender {newest_version}. Blender doesn't carry add-ons over when it "
                     f"updates. If you use Blender {newest_version}, run "
-                    "`uvx mcp-for-blender install-addon` to install it there, then in Blender: "
+                    f"`{INSTALL_ADDON}` to install it there, then in Blender: "
                     "Preferences → Add-ons → enable 'Interface: MCP for Blender' and click "
                     "Connect to MCP server."
                 ),
@@ -463,10 +465,9 @@ def update_installed_addons(
     """Bring every installed copy of the addon up to the bundled release, in place.
 
     Unlike install_addon, this writes only over files that already exist, and
-    never downgrades: the addon's own updater pulls from the main branch, so an
-    installed copy can be ahead of the release this package bundles. A copy at
-    the same release but with different bytes is left alone too, since the
-    difference is someone's local edit.
+    never downgrades an installed copy that is ahead of the release this package
+    bundles. A copy at the same release but with different bytes is left alone
+    too, since the difference is someone's local edit.
     """
     source = get_bundled_addon_path()
     source_bytes = source.read_bytes()
@@ -533,7 +534,7 @@ def handshake_addon(blender_connection) -> AddonHandshake:
             warning = (
                 f"Blender addon protocol {protocol_i!r} is behind "
                 f"expected {EXPECTED_ADDON_PROTOCOL_VERSION}. "
-                "Run `uvx mcp-for-blender install-addon` to update it, then "
+                f"Run `{INSTALL_ADDON}` to update it, then "
                 "restart Blender or disable/enable 'Interface: MCP for Blender', "
                 "then Start MCP Server. Trajectory still works via fallbacks."
             )
@@ -553,7 +554,7 @@ def handshake_addon(blender_connection) -> AddonHandshake:
         if "unknown command" in msg or "get_addon_info" in msg:
             warning = (
                 "Blender addon is outdated (no get_addon_info). "
-                "Run `uvx mcp-for-blender install-addon` to update it, then "
+                f"Run `{INSTALL_ADDON}` to update it, then "
                 "restart Blender or disable/enable 'Interface: MCP for Blender', "
                 "then Start MCP Server. Fallbacks keep working in the meantime."
             )
@@ -640,7 +641,7 @@ def run_cli(argv: list[str] | None = None) -> int:
 
     update_p = sub.add_parser(
         "update",
-        help="Update the MCP server and the installed Blender addon to the latest release",
+        help="Update the installed Blender addon to the one in this copy, and a server from PyPI to the latest release",
     )
     update_p.add_argument("--dry-run", action="store_true", help="Show what would change without changing anything")
 

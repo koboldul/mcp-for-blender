@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from blender_mcp import update_cli
+from blender_mcp import launch, update_cli
 from blender_mcp.addon_manager import (
     addon_release_key,
     get_bundled_addon_path,
@@ -95,7 +95,8 @@ def test_version_key():
 
 @pytest.fixture
 def quiet(monkeypatch):
-    """No clients, Blender or addon installs on the test machine leak in."""
+    """A server from PyPI. No clients, Blender or addon installs on the test machine leak in."""
+    monkeypatch.setattr(launch, "source", lambda: None)
     monkeypatch.delenv(REEXEC_ENV, raising=False)
     monkeypatch.setattr(update_cli, "detect_clients", lambda: [])
     monkeypatch.setattr(update_cli, "blender_is_running", lambda: False)
@@ -158,3 +159,34 @@ def test_without_uvx_points_at_pip(quiet, monkeypatch, capsys):
     monkeypatch.setattr(update_cli, "find_uvx", lambda: None)
     assert run_update() == 1
     assert "pip install -U mcp-for-blender" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("source, newer_code", [
+    ("folder", "update that folder yourself"),
+    ("git+https://github.com/koboldul/mcp-for-blender@0123abc",
+     "uvx --from git+https://github.com/koboldul/mcp-for-blender mcp-for-blender setup"),
+    ("/plugin/vendor/mcp_for_blender-2.7.0-py3-none-any.whl", "get the newer file"),
+])
+def test_a_copy_not_from_pypi_updates_the_addon_and_never_goes_online(
+        quiet, monkeypatch, tmp_path, capsys, source, newer_code):
+    monkeypatch.setattr(launch, "source", lambda: str(tmp_path) if source == "folder" else source)
+    monkeypatch.setattr(update_cli, "fetch_latest_version", lambda: pytest.fail("asked PyPI"))
+    monkeypatch.setattr(update_cli.subprocess, "run", lambda *a, **kw: pytest.fail("ran another copy"))
+    monkeypatch.setattr(update_cli, "update_installed_addons",
+                        lambda dry_run=False: update_installed_addons([tmp_path], dry_run=dry_run))
+    old = _install(tmp_path, "blender_mcp.py", _with_version((1, 0), 1))
+    assert run_update() == 0
+    out = capsys.readouterr().out
+    assert "Nothing is downloaded" in out and newer_code in out
+    assert old.read_text(encoding="utf-8") == BUNDLED
+
+
+def test_an_addon_newer_than_this_copy_can_still_be_replaced(quiet, monkeypatch, tmp_path, capsys):
+    # The original project's next release has a higher number but not this copy's changes.
+    monkeypatch.setattr(launch, "source", lambda: str(tmp_path))
+    monkeypatch.setattr(update_cli, "update_installed_addons",
+                        lambda dry_run=False: update_installed_addons([tmp_path], dry_run=dry_run))
+    _install(tmp_path, "blender_mcp.py", _with_version((99, 0), 99))
+    assert run_update() == 0
+    out = capsys.readouterr().out
+    assert "left alone" in out and f"run `{launch.INSTALL_ADDON}`" in out

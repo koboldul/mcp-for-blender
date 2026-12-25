@@ -29,6 +29,10 @@ testpaths = ["tests"]
 requires = ["setuptools>=77.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
+# `uvx --from <this folder>` keeps running an old build until one of these changes.
+[tool.uv]
+cache-keys = [{ file = "pyproject.toml" }, { file = "src/blender_mcp/**/*" }]
+
 [tool.setuptools]
 package-dir = {"" = "src"}
 
@@ -36,5 +40,5 @@ package-dir = {"" = "src"}
 blender_mcp = ["bundled/addon.py", "apps/*.html", "guides/*.md"]
 
 [project.urls]
-"Homepage" = "https://github.com/ahujasid/blender-mcp"
-"Bug Tracker" = "https://github.com/ahujasid/blender-mcp/issues"
+"Homepage" = "https://github.com/koboldul/mcp-for-blender"
+"Original project" = "https://github.com/ahujasid/blender-mcp"
