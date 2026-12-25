@@ -17,6 +17,8 @@ import pytest
 
 from conftest import ROOT_ADDON as ADDON
 
+from blender_mcp.prompt_safety import OUTSIDE_TEXT_NOTE
+
 TOKEN = "rb_secrettokenvalue000000000000000"
 API = "https://api.example.test"
 SHA = "a" * 64
@@ -1305,8 +1307,10 @@ class Ctx:
 
 
 def _reply(result):
-    """render_cloud's answer: the JSON in its text."""
-    return json.loads(result.content[0].text)
+    """render_cloud's answer: the JSON in its text, behind the warning about strangers' text."""
+    reply = json.loads(result.content[0].text)
+    assert reply.pop("untrusted_text") == OUTSIDE_TEXT_NOTE
+    return reply
 
 
 @pytest.fixture

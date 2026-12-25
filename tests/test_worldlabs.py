@@ -18,6 +18,7 @@ from test_meshy import _install_bpy_stubs, _JsonResponse
 
 from blender_mcp import generation
 from blender_mcp.generation import GenerationError, Job
+from blender_mcp.prompt_safety import OUTSIDE_TEXT_NOTE
 
 KEY = "wl_live_super-secret-key"
 API = "https://api.atlas.worldlabs.ai/api/v2"
@@ -615,7 +616,8 @@ def test_generate_gaussian_world_relays_why_world_labs_is_off(monkeypatch):
 
     message = "World Labs worlds need Blender 5.3 or newer, which imports Gaussian splats; this is Blender 5.2.2."
     _tool_env(monkeypatch, server, {"enabled": False, "message": message})
-    assert asyncio.run(server.generate_gaussian_world(_Ctx(), prompt="a courtyard")) == f"Error: {message}"
+    reply = asyncio.run(server.generate_gaussian_world(_Ctx(), prompt="a courtyard"))
+    assert reply == f"Error: {message}\n{OUTSIDE_TEXT_NOTE}"
 
 
 def test_generate_gaussian_world_asks_marble_addons_to_update(monkeypatch):

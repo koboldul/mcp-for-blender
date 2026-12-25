@@ -25,6 +25,8 @@ import uuid
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 from typing import Any, Awaitable, Callable
 
+from .prompt_safety import as_argument
+
 FINAL_STATES = ("done", "failed", "cancelled")
 SUBMISSION_PREFIX = "rbsub_"
 POLL_INTERVAL_S = 1.0
@@ -105,14 +107,15 @@ def resume(send: Send, handle: str, max_spend_usd: float | None, gpus: int | Non
 
 
 def resume_hint(handle: str) -> str:
-    return (f'Call render_cloud(job="{handle}") to keep waiting; it downloads the frames into Blender when the '
-            "render ends. Don't start a new render.")
+    return (f"Call render_cloud(job={as_argument(handle)}) to keep waiting; it downloads the frames into Blender "
+            "when the render ends. Don't start a new render.")
 
 
 def resumable_hint(handle: str) -> str:
-    return (f'RenderBoy can resume this render: render_cloud(job="{handle}", resume=True) renders only the frames '
-            "it hasn't stored, from the scene as it was uploaded (add max_spend_usd, the new total, if it stopped "
-            "at its spend limit). Ask the user first; if the scene has changed since, start a new render instead.")
+    return (f"RenderBoy can resume this render: render_cloud(job={as_argument(handle)}, resume=True) renders only "
+            "the frames it hasn't stored, from the scene as it was uploaded (add max_spend_usd, the new total, if it "
+            "stopped at its spend limit). Ask the user first; if the scene has changed since, start a new render "
+            "instead.")
 
 
 def _status(reply: dict, stage: str) -> str:

@@ -6,9 +6,10 @@ import asyncio
 
 from blender_mcp import blender_scripts, guides, server
 from blender_mcp.openai_apps import is_app_only
+from blender_mcp.prompt_safety import OUTSIDE_TEXT_NOTE
 
 MODEL_TOOLS = {
-    "get_addon_status", "disable_telemetry", "get_scene_info", "execute_blender_code",
+    "get_addon_status", "update_mcp_for_blender", "disable_telemetry", "get_scene_info", "execute_blender_code",
     "record_trajectory_feedback", "look", "generate_3d", "generate_gaussian_world", "generate_image", "generate_video",
     "rig_model", "render_cloud",
     "search_assets", "import_asset",
@@ -188,4 +189,4 @@ def test_image_mode_never_falls_back_to_the_viewport(monkeypatch):
 def test_look_caption_for_images():
     assert server._look_caption({"mode": "image", "image": "Render Result", "original_size": [1920, 1080],
                                  "width": 768, "height": 432}) == \
-        "Image 'Render Result', 1920x1080, shown at 768x432."
+        f"Image 'Render Result', 1920x1080, shown at 768x432.\n{OUTSIDE_TEXT_NOTE}"

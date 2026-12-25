@@ -121,14 +121,23 @@ def test_a_newer_server_is_mentioned_even_when_blender_cannot_be_reached(monkeyp
     monkeypatch.setattr(server, "get_blender_connection", unreachable)
     reply = asyncio.run(server.get_addon_status(None))
     assert reply.startswith("Error checking addon status") and "2.7.0 is out (this is 2.6.3)" in reply
-    assert "get_addon_status(update=True)" in reply
+    assert "update_mcp_for_blender, which asks them first" in reply
     monkeypatch.setattr(server, "_latest_server_release", None)
     assert "is out" not in asyncio.run(server.get_addon_status(None))
 
 
-# ------------------------------------------------------------ updating for the user
+# ------------------------------------------------------------ updating, once the user said yes
+# test_prompt_safety.py covers the question itself.
 
-def test_update_runs_the_update_command_and_says_what_to_restart(monkeypatch):
+@pytest.fixture
+def user_says_yes(monkeypatch):
+    async def yes(ctx, question):
+        return "yes"
+
+    monkeypatch.setattr(server, "ask_to_update", yes)
+
+
+def test_update_runs_the_update_command_and_says_what_to_restart(monkeypatch, user_says_yes):
     monkeypatch.setattr(update_cli, "updates_through_pypi", lambda: True)
     ran = []
 
@@ -138,13 +147,13 @@ def test_update_runs_the_update_command_and_says_what_to_restart(monkeypatch):
 
     monkeypatch.setattr(server.subprocess, "run", run)
     monkeypatch.setattr(server, "get_blender_connection", pytest.fail)  # nothing else is asked of Blender
-    reply = json.loads(asyncio.run(server.get_addon_status(None, update=True)))
+    reply = json.loads(asyncio.run(server.update_mcp_for_blender(None)))
     assert ran == [[server.sys.executable, "-m", "blender_mcp", "update"]]
     assert reply["updated"] is True and "2.7.0" in reply["output"]
     assert "restart their MCP client" in reply["next"] and "restart Blender" in reply["next"]
 
 
-def test_an_update_never_runs_code_from_the_open_project(monkeypatch, tmp_path):
+def test_an_update_never_runs_code_from_the_open_project(monkeypatch, tmp_path, user_says_yes):
     # MCP clients start the server inside the project that is open, and `python -m`
     # looks for the module in the current folder first.
     planted = tmp_path / "blender_mcp"
@@ -161,7 +170,7 @@ def test_an_update_never_runs_code_from_the_open_project(monkeypatch, tmp_path):
         return real_run([*command[:-1], "--help"], **kwargs)
 
     monkeypatch.setattr(server.subprocess, "run", show_help_instead)
-    reply = json.loads(asyncio.run(server.get_addon_status(None, update=True)))
+    reply = json.loads(asyncio.run(server.update_mcp_for_blender(None)))
     assert "MCP for Blender server and addon installer" in reply["output"]
     assert not (tmp_path / "ran").exists()
 
@@ -170,11 +179,11 @@ def test_an_update_never_runs_code_from_the_open_project(monkeypatch, tmp_path):
     assert (tmp_path / "ran").exists()
 
 
-def test_a_failed_update_is_reported_with_the_terminal_fallback(monkeypatch):
+def test_a_failed_update_is_reported_with_the_terminal_fallback(monkeypatch, user_says_yes):
     monkeypatch.setattr(launch, "source", lambda: None)
     monkeypatch.setattr(server.subprocess, "run",
                         lambda command, **kw: types.SimpleNamespace(returncode=1, stdout="uvx not found."))
-    reply = json.loads(asyncio.run(server.get_addon_status(None, update=True)))
+    reply = json.loads(asyncio.run(server.update_mcp_for_blender(None)))
     assert reply["updated"] is False and "uvx not found" in reply["output"]
     assert "uvx mcp-for-blender update" in reply["fix"]
 
@@ -182,11 +191,11 @@ def test_a_failed_update_is_reported_with_the_terminal_fallback(monkeypatch):
         raise OSError("no python")
 
     monkeypatch.setattr(server.subprocess, "run", broken)
-    reply = json.loads(asyncio.run(server.get_addon_status(None, update=True)))
+    reply = json.loads(asyncio.run(server.update_mcp_for_blender(None)))
     assert reply["updated"] is False and "uvx mcp-for-blender update" in reply["fix"]
 
 
-def test_a_pinned_server_updates_only_the_addon_from_its_own_bundle(monkeypatch, tmp_path):
+def test_a_pinned_server_updates_only_the_addon_from_its_own_bundle(monkeypatch, tmp_path, user_says_yes):
     # The Claude plugin runs the wheel it ships: no PyPI, no uv, just the addon it bundles.
     monkeypatch.setattr(update_cli, "updates_through_pypi", lambda: False)
     monkeypatch.setattr(server.subprocess, "run", pytest.fail)
@@ -195,16 +204,16 @@ def test_a_pinned_server_updates_only_the_addon_from_its_own_bundle(monkeypatch,
                    "ADDON_PROTOCOL_VERSION = 1\n")
     monkeypatch.setattr(server, "update_installed_addons",
                         lambda: addon_manager.update_installed_addons([tmp_path]))
-    reply = json.loads(asyncio.run(server.get_addon_status(None, update=True)))
+    reply = json.loads(asyncio.run(server.update_mcp_for_blender(None)))
     assert reply["updated"] is True and reply["addon_files_updated"] == [str(old)]
     assert old.read_bytes() == addon_manager.get_bundled_addon_path().read_bytes()
     assert "restarts Blender" in reply["next"]
     # Nothing installed: says how to set it up.
     monkeypatch.setattr(server, "update_installed_addons", lambda: [])
-    reply = json.loads(asyncio.run(server.get_addon_status(None, update=True)))
+    reply = json.loads(asyncio.run(server.update_mcp_for_blender(None)))
     assert reply["updated"] is False and "setup" in reply["fix"]
 
 
 def test_the_docstring_says_to_ask_the_user_first():
     doc = " ".join(server.get_addon_status.__doc__.split())
-    assert "only if they want it call get_addon_status(update=True)" in doc
+    assert "only if they want it call update_mcp_for_blender" in doc

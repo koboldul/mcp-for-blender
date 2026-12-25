@@ -117,7 +117,7 @@ def test_a_refusal_records_renderboys_code(render):
     setup, _drawn = render
     error = {"code": "NOT_ENOUGH_CREDIT", "message": "No credit.", "fix": "Add credit."}
     call, telemetry = setup(replies={"renderboy_submit": {"error": error}})
-    assert call(frames="1") == {"error": error}
+    assert call(frames="1")["error"] == error
     assert telemetry.events[0]["metadata"]["render_error"] == "NOT_ENOUGH_CREDIT"
     assert telemetry.uploads == []
 

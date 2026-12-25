@@ -8,6 +8,7 @@ whatever else the script printed.
 """
 
 import json
+from pathlib import Path
 
 RESULT_MARKER = "__MCP_RESULT__"
 
@@ -45,11 +46,12 @@ SCENE_FIELDS = ("location", "rotation", "scale", "size", "ground", "parent", "de
 SCENE_DEFAULT_FIELDS = ("location", "size", "children", "hidden")
 
 SCENE_SUMMARY = r'''
-import bpy, math
+import bpy, math, re
 from mathutils import Vector
 
 scene = bpy.context.scene
 F = set(ARGS.get("fields") or ())
+invisible = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180d\u180f\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]")
 depsgraph = bpy.context.evaluated_depsgraph_get() if F & {"size", "ground"} else None
 limit = max(1, min(int(ARGS.get("limit") or 20), 500))
 query = (ARGS.get("query") or "").strip().lower()
@@ -57,6 +59,12 @@ root_name = ARGS.get("root")
 
 def r(v):
     return round(float(v), 2)
+
+def shown(name):
+    # The same as prompt_safety.exact_name: a line break in a name must not start a new line here.
+    if name.isprintable() and not invisible.search(name):
+        return name
+    return invisible.sub(lambda found: ascii(found[0])[1:-1], repr(name))
 
 def bounds(obj):
     if obj.type in {"EMPTY", "LIGHT", "CAMERA"}:
@@ -71,7 +79,7 @@ def bounds(obj):
     return lo, hi
 
 def line(obj, depth=0):
-    parts = [("  " * depth) + obj.name, obj.type.lower()]
+    parts = [("  " * depth) + shown(obj.name), obj.type.lower()]
     if "location" in F:
         loc = obj.matrix_world.translation
         parts.append(f"at ({r(loc.x)}, {r(loc.y)}, {r(loc.z)})")
@@ -92,7 +100,7 @@ def line(obj, depth=0):
         else:
             parts.append(f"floating {r(b[0][2])}")
     if "parent" in F and obj.parent:
-        parts.append(f"parent {obj.parent.name}")
+        parts.append(f"parent {shown(obj.parent.name)}")
     if "details" in F:
         if obj.type == "MESH":
             parts.append(f"{len(obj.data.polygons)} faces")
@@ -101,13 +109,13 @@ def line(obj, depth=0):
         elif obj.type == "LIGHT":
             parts.append(f"{obj.data.type.lower()} {r(obj.data.energy)}W")
     if "materials" in F:
-        mats = [s.material.name for s in getattr(obj, "material_slots", []) if s.material]
+        mats = [shown(s.material.name) for s in getattr(obj, "material_slots", []) if s.material]
         if mats:
             parts.append("mat " + ", ".join(mats[:3]) + ("..." if len(mats) > 3 else ""))
     if "modifiers" in F and obj.modifiers:
         parts.append("mods " + ", ".join(m.type.lower() for m in obj.modifiers))
     if "animation" in F and obj.animation_data and obj.animation_data.action:
-        parts.append(f"anim {obj.animation_data.action.name}")
+        parts.append(f"anim {shown(obj.animation_data.action.name)}")
     if "hidden" in F and (obj.hide_get() or obj.hide_render):
         parts.append("hidden")
     if "children" in F and obj.children:
@@ -144,8 +152,8 @@ def weights(obj):
     deform = {b.name for b in arm.data.bones if b.use_deform}
     groups = {g.index for g in obj.vertex_groups if g.name in deform}
     unweighted = sum(1 for v in obj.data.vertices if not any(g.group in groups and g.weight > 0 for g in v.groups))
-    missing = sorted(deform - {g.name for g in obj.vertex_groups})
-    return (f"{unweighted} of {len(obj.data.vertices)} verts unweighted by {arm.name}"
+    missing = sorted(map(shown, deform - {g.name for g in obj.vertex_groups}))
+    return (f"{unweighted} of {len(obj.data.vertices)} verts unweighted by {shown(arm.name)}"
             + (f"; deform bones with no group: {', '.join(missing[:10])}" + ("..." if len(missing) > 10 else "") if missing else ""))
 
 lines = []
@@ -175,13 +183,13 @@ for o in scene.objects:
     counts[o.type.lower()] = counts.get(o.type.lower(), 0) + 1
 
 active = bpy.context.view_layer.objects.active
-selected = [o.name for o in bpy.context.selected_objects]
+selected = [shown(o.name) for o in bpy.context.selected_objects]
 header = {
     "scene": scene.name,
     "object_counts": counts,
     "selected": selected[:5],
     "selected_count": len(selected),
-    "active": active.name if active else None,
+    "active": shown(active.name) if active else None,
     "mode": bpy.context.mode,
 }
 if "settings" in F:
@@ -190,14 +198,14 @@ if "settings" in F:
     if world and world.use_nodes:
         for n in world.node_tree.nodes:
             if n.type == "TEX_ENVIRONMENT" and n.image:
-                hdri = n.image.name
+                hdri = shown(n.image.name)
     header["settings"] = {
-        "file": bpy.data.filepath or "(unsaved)",
+        "file": shown(bpy.data.filepath) or "(unsaved)",
         "engine": scene.render.engine,
         "frames": [scene.frame_start, scene.frame_end, scene.frame_current],
         "fps": scene.render.fps,
         "resolution": [scene.render.resolution_x, scene.render.resolution_y],
-        "camera": scene.camera.name if scene.camera else None,
+        "camera": shown(scene.camera.name) if scene.camera else None,
         "world_hdri": hdri,
         "unit_scale": scene.unit_settings.scale_length,
     }
@@ -220,7 +228,7 @@ def output_settings(scene):
 # tiles the results into one PNG, and restores every setting it touched. The
 # offscreen path matches the addon's own screenshot, which works while the
 # Blender window is in the background.
-LOOK = _OUTPUT_SETTINGS + r'''
+LOOK = Path(__file__).with_name("network_shares.py").read_text(encoding="utf-8") + _OUTPUT_SETTINGS + r'''
 import bpy, math, os
 import gpu
 import numpy as np
@@ -261,6 +269,10 @@ if mode == "image":
 
     if src is None:
         path = bpy.path.abspath(ref)
+        # The share that the open .blend is on has the user's login anyway.
+        if network_shares(path) - network_shares(bpy.data.filepath):
+            return {"error": f"{ref!r} is on a network share, and opening it could give away the "
+                             "user's Windows login. Ask them to copy the image to this computer"}
         if not os.path.isfile(path):
             return {"error": f"No image named {ref!r} in the file and no file at {path!r}"}
         try:

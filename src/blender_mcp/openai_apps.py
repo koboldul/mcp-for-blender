@@ -31,6 +31,8 @@ from mcp.shared.message import ServerMessageMetadata
 from mcp.types import ElicitResult, Icon
 from pydantic import BaseModel
 
+from .prompt_safety import OUTSIDE_TEXT_NOTE
+
 logger = logging.getLogger("BlenderMCPServer")
 
 APPS_EXTENSION = "io.modelcontextprotocol/ui"
@@ -192,7 +194,8 @@ def picked_reply(source: str, picked: PickResult, blocks: dict[str, str], full_l
     if picked.action == "accept":
         return (
             f"The user picked this {source} result from a visual picker. Use it; don't "
-            f"search again or pick a different one unless they ask.\n\n{blocks[picked.asset_id]}"
+            f"search again or pick a different one unless they ask.\n\n{OUTSIDE_TEXT_NOTE}\n"
+            f"{blocks[picked.asset_id]}"
         )
     return (
         f"These {source} results were shown to the user as a visual picker and they closed "

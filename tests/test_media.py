@@ -14,6 +14,7 @@ from test_meshy import _install_bpy_stubs, _JsonResponse
 
 from blender_mcp import blender_scripts, generation
 from blender_mcp.generation import GenerationError, Job
+from blender_mcp.prompt_safety import OUTSIDE_TEXT_NOTE
 
 KEY = "fal-super-secret-key"
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
@@ -504,7 +505,7 @@ def test_generate_image_relays_why_images_are_off(monkeypatch):
     message = "Image generation is turned off. Tick it."
     server = _tool_env(monkeypatch, FakeAddon({}), {"image": {"enabled": False, "message": message}})
     result = asyncio.run(server.generate_image(_Ctx(), prompt="a fox"))
-    assert result.isError and _text(result) == f"Error: {message}"
+    assert result.isError and _text(result) == f"Error: {message}\n{OUTSIDE_TEXT_NOTE}"
 
 
 def test_generate_image_finishes_the_camera_frame(monkeypatch, tmp_path):
@@ -612,7 +613,8 @@ def test_generate_video_renders_the_layout_then_sends_it(monkeypatch, tmp_path):
 def test_generate_video_relays_a_render_refusal(monkeypatch):
     server = _tool_env(monkeypatch, FakeAddon({}))
     monkeypatch.setattr(server, "_run_script", lambda *_a: {"error": "The scene has no camera. Add one."})
-    assert asyncio.run(server.generate_video(_Ctx())) == "Error: The scene has no camera. Add one."
+    reply = asyncio.run(server.generate_video(_Ctx()))
+    assert reply == f"Error: The scene has no camera. Add one.\n{OUTSIDE_TEXT_NOTE}"
 
 
 def test_generate_video_validates_before_reaching_blender():

@@ -658,6 +658,14 @@ def _polyhaven_api_get(path, params=None, cache=False):
     return payload
 
 
+def url_part(text):
+    """An id or a name as one part of a web address. "." and ".." would change which
+    address is asked, even as percent codes, so they raise ValueError."""
+    if str(text) in (".", ".."):
+        raise ValueError(f"{text!r} isn't an id or a name")
+    return quote(str(text), safe="")
+
+
 def _polyhaven_valid_slug(asset_id):
     """Poly Haven slugs are always [A-Za-z0-9_-].
 
@@ -777,7 +785,7 @@ def _polyhaven_taxonomy(asset_type, depth=None):
     takes, and matching on them is inclusive, so a parent path selects
     everything beneath it.
     """
-    payload = _polyhaven_api_get(f"taxonomy/{quote(asset_type, safe='')}", cache=True)
+    payload = _polyhaven_api_get(f"taxonomy/{url_part(asset_type)}", cache=True)
 
     attributes = {}
     for key, spec in (payload.get("attributes") or {}).items():
@@ -796,7 +804,7 @@ def _polyhaven_taxonomy(asset_type, depth=None):
 
 
 def _polyhaven_asset_url(slug):
-    return f"{POLYHAVEN_SITE}/a/{quote(slug, safe='')}"
+    return f"{POLYHAVEN_SITE}/a/{url_part(slug)}"
 
 
 def _polyhaven_asset_record(slug):
@@ -811,7 +819,7 @@ def _polyhaven_asset_record(slug):
             record = payload.get(slug)
             if isinstance(record, dict) and "name" in record:
                 return record
-    return _polyhaven_api_get(f"info/{quote(slug, safe='')}", cache=True)
+    return _polyhaven_api_get(f"info/{url_part(slug)}", cache=True)
 
 
 def _polyhaven_preview_url(thumbnail_url, size=POLYHAVEN_PREVIEW_SIZE):
@@ -3469,6 +3477,9 @@ class BlenderMCPServer:
         fmt = (format or "glb").lower()
         if fmt not in ("glb", "fbx"):
             return {"error": f"format must be glb or fbx, got '{format}'"}
+        refused = stereo_image_error() if fmt == "glb" else None
+        if refused:
+            return {"error": refused}
 
         names = [n for n in (object_names or []) if n]
         use_selection = False
@@ -3727,7 +3738,7 @@ class BlenderMCPServer:
                 }
 
             try:
-                files_data = _polyhaven_api_get(f"files/{quote(asset_id, safe='')}")
+                files_data = _polyhaven_api_get(f"files/{url_part(asset_id)}")
             except Exception as e:
                 return {"error": f"Failed to get asset files for '{asset_id}': {str(e)}"}
 
@@ -4493,7 +4504,7 @@ class BlenderMCPServer:
         if not api_key:
             return {"error": "Hyper3D API key is not given"}
         response = requests.get(
-            f"https://queue.fal.run/fal-ai/hyper3d/requests/{request_id}/status",
+            f"https://queue.fal.run/fal-ai/hyper3d/requests/{url_part(request_id)}/status",
             headers={
                 "Authorization": f"KEY {api_key}",
             },
@@ -4601,7 +4612,6 @@ class BlenderMCPServer:
             if i["name"].endswith(".glb"):
                 temp_file = tempfile.NamedTemporaryFile(
                     delete=False,
-                    prefix=task_uuid,
                     suffix=".glb",
                 )
 
@@ -4656,7 +4666,7 @@ class BlenderMCPServer:
         if not api_key:
             return {"succeed": False, "error": "Hyper3D API key is not given"}
         response = requests.get(
-            f"https://queue.fal.run/fal-ai/hyper3d/requests/{request_id}",
+            f"https://queue.fal.run/fal-ai/hyper3d/requests/{url_part(request_id)}",
             headers={
                 "Authorization": f"Key {api_key}",
             },
@@ -4667,7 +4677,6 @@ class BlenderMCPServer:
 
         temp_file = tempfile.NamedTemporaryFile(
             delete=False,
-            prefix=request_id,
             suffix=".glb",
         )
 
@@ -4838,6 +4847,14 @@ class BlenderMCPServer:
             traceback.print_exc()
             return {"error": str(e)}
 
+    @staticmethod
+    def _sketchfab_model_url(uid):
+        """The address of a model. Its id is only letters and digits, so nothing
+        else in there can lead to another address, or out of a folder."""
+        if not re.fullmatch("[A-Za-z0-9]+", str(uid)):
+            raise ValueError(f"{uid!r} isn't the id of a Sketchfab model")
+        return f"https://api.sketchfab.com/v3/models/{uid}"
+
     def get_sketchfab_model_preview(self, uid):
         """Get thumbnail preview image of a Sketchfab model by its UID"""
         try:
@@ -4851,7 +4868,7 @@ class BlenderMCPServer:
             
             # Get model info which includes thumbnails
             response = requests.get(
-                f"https://api.sketchfab.com/v3/models/{uid}",
+                self._sketchfab_model_url(uid),
                 headers=headers,
                 timeout=30
             )
@@ -4943,7 +4960,7 @@ class BlenderMCPServer:
             }
 
             # Request download URL using the exact endpoint from the documentation
-            download_endpoint = f"https://api.sketchfab.com/v3/models/{uid}/download"
+            download_endpoint = f"{self._sketchfab_model_url(uid)}/download"
 
             response = requests.get(
                 download_endpoint,
@@ -5223,7 +5240,7 @@ class BlenderMCPServer:
             headers["x-auth-token"] = api_key
 
             if keyword:
-                url = f"{POLYPIZZA_API_BASE}/search/{quote(keyword, safe='')}"
+                url = f"{POLYPIZZA_API_BASE}/search/{url_part(keyword)}"
             else:
                 url = f"{POLYPIZZA_API_BASE}/search"
 
@@ -5286,7 +5303,7 @@ class BlenderMCPServer:
             headers["x-auth-token"] = api_key
 
             response = requests.get(
-                f"{POLYPIZZA_API_BASE}/model/{quote(str(model_id), safe='')}",
+                f"{POLYPIZZA_API_BASE}/model/{url_part(model_id)}",
                 headers=headers,
                 timeout=30
             )
@@ -6019,6 +6036,9 @@ class BlenderMCPServer:
         return self._tripo_parse(response)
 
     def _tripo_upload_image(self, path, headers):
+        refused = network_share_error(path)
+        if refused:
+            return None, {"error": refused}
         if not os.path.isfile(path):
             return None, {"error": f"Image file not found: {path}"}
         mime = TRIPO_IMAGE_TYPES.get(os.path.splitext(path)[1].lower())
@@ -6089,9 +6109,10 @@ class BlenderMCPServer:
         headers, error = self._tripo_headers()
         if error:
             return error
+        task = url_part(task_id)
         try:
             response = requests.get(
-                f"{tripo_endpoints()['api']}/tasks/{quote(str(task_id), safe='')}",
+                f"{tripo_endpoints()['api']}/tasks/{task}",
                 headers=headers,
                 timeout=TRIPO_TIMEOUT,
             )
@@ -6238,6 +6259,9 @@ class BlenderMCPServer:
         """A URL or data URI as given; a local file as a base64 data URI."""
         if re.match(r"^(https?://|data:image/)", image, re.IGNORECASE):
             return image, None
+        refused = network_share_error(image)
+        if refused:
+            return None, {"error": refused}
         if not os.path.isfile(image):
             return None, {"error": f"Image file not found: {image}"}
         mime = MESHY_IMAGE_TYPES.get(os.path.splitext(image)[1].lower())
@@ -6310,8 +6334,9 @@ class BlenderMCPServer:
         if error:
             return error
         # API v2 reads every task here, including ones an older addon started on v1.
+        task = url_part(task_id)
         try:
-            response = requests.get(f"{MESHY_API_BASE}/v2/tasks/{quote(str(task_id), safe='')}",
+            response = requests.get(f"{MESHY_API_BASE}/v2/tasks/{task}",
                                     headers=headers, timeout=MESHY_TIMEOUT)
         except Exception:
             return {"error": "Meshy request failed. Check the internet connection and try again"}
@@ -6456,7 +6481,7 @@ class BlenderMCPServer:
             providers[provider] = {**status, "from_task": bool(kind), "why_upload": reason}
         return {
             "object": obj.name,
-            "source": obj.get("mcp_source"),
+            "source": generator_of(obj),
             "vertices": len(obj.data.vertices),
             "already_rigged": any(m.type == "ARMATURE" for m in obj.modifiers) or obj.parent_type == "ARMATURE",
             "providers": providers,
@@ -6569,8 +6594,9 @@ class BlenderMCPServer:
         headers, error = self._meshy_headers()
         if error:
             return None, None, None, error["error"]
+        task = url_part(job_id)
         try:
-            response = requests.get(f"{MESHY_API_BASE}/v2/tasks/{quote(str(job_id), safe='')}",
+            response = requests.get(f"{MESHY_API_BASE}/v2/tasks/{task}",
                                     headers=headers, timeout=MESHY_TIMEOUT)
         except Exception:
             return None, None, None, "Meshy request failed. Check the internet connection and try again"
@@ -6747,7 +6773,7 @@ class BlenderMCPServer:
         if job["stage"] == "done":
             return {"status": "SUCCEEDED"}
         progress = worldlabs_progress(job)
-        operation, error = self._worldlabs_request("GET", f"/operations/{quote(job['operation'], safe='')}")
+        operation, error = self._worldlabs_request("GET", f"/operations/{url_part(job['operation'])}")
         if error:
             if error.get("retry"):
                 return {"status": "IN_PROGRESS", "progress": progress}
@@ -6793,7 +6819,7 @@ class BlenderMCPServer:
         url = splat.get("url")
         if time.time() - job.get("finished", 0) > 20 * 3600 or not url:
             # Atlas's download links last 24 hours; the asset stays.
-            data, error = self._worldlabs_request("POST", f"/assets/{quote(splat['assetId'], safe='')}:createReadUrl", {})
+            data, error = self._worldlabs_request("POST", f"/assets/{url_part(splat['assetId'])}:createReadUrl", {})
             if error:
                 return {"succeed": False, "error": error["error"]}
             url = data.get("readUrl") or data.get("url")
@@ -6923,7 +6949,7 @@ class BlenderMCPServer:
         key = (kind, str(job_id))
         if key in _fal_results:
             return _fal_results[key], None
-        url = f"{FAL_QUEUE_URL}/{FAL_QUEUE_APPS[kind]}/requests/{quote(str(job_id), safe='')}"
+        url = f"{FAL_QUEUE_URL}/{FAL_QUEUE_APPS[kind]}/requests/{url_part(job_id)}"
         data, error, status = self._fal_request("GET", url)
         if error:
             if status is None or status in (401, 403, 408, 429) or status >= 502:
@@ -6940,7 +6966,7 @@ class BlenderMCPServer:
             return premium_poll_media_job(job_id)
         if kind not in FAL_QUEUE_APPS:
             return {"error": f"Unknown job kind {kind!r}"}
-        url = f"{FAL_QUEUE_URL}/{FAL_QUEUE_APPS[kind]}/requests/{quote(str(job_id), safe='')}/status"
+        url = f"{FAL_QUEUE_URL}/{FAL_QUEUE_APPS[kind]}/requests/{url_part(job_id)}/status"
         data, error, _status = self._fal_request("GET", url)
         if error:
             return error
@@ -6998,10 +7024,77 @@ def _media_mime(data):
     return None
 
 
+def network_shares(path):
+    """The network shares that Windows would contact to look for `path`. That alone
+    sends the user's login there, so links are read here, never followed."""
+    if os.name != "nt" or not path:
+        return set()
+    for _ in range(64):  # Windows itself gives up after 63 links
+        full_path = os.path.abspath(path)
+        shares = {_share(path), _share(full_path)} - {""}
+        followed = None if shares else _without_first_link(full_path)
+        if followed is None:
+            return shares
+        path = followed
+    return set()
+
+
+def _share(path):
+    """The Windows network share that `path` is on, or "" for a local path."""
+    path = path.replace("/", "\\").lower()
+    if path.startswith("\\\\") and path[2:4] not in ("?\\", ".\\"):
+        return os.path.splitdrive(path)[0] or path
+    # The rest are special spellings, which can also lead to a share.
+    return path if path.startswith(("\\\\", "\\??\\")) else ""
+
+
+def _without_first_link(path):
+    """`path` with its first link replaced by where that leads, or None without one."""
+    drive, rest = os.path.splitdrive(path)
+    place = drive + "\\"
+    pieces = rest.strip("\\").split("\\")
+    for index, piece in enumerate(pieces):
+        target = _link_target(place + piece)
+        if target:
+            return "\\".join([os.path.join(place, target), *pieces[index + 1:]])
+        place += piece + "\\"
+    return None
+
+
+def _link_target(place):
+    """Where the link or junction at `place` leads, or "" if it isn't one."""
+    try:
+        target = os.readlink(place)
+    except (OSError, ValueError):  # ValueError: special, but not a link
+        if os.path.islink(place):
+            raise  # it leads somewhere, but not even Windows says where
+        return ""
+    special = target.lower()
+    if special.startswith("\\\\?\\unc\\"):
+        return "\\\\" + target[8:]
+    if special.startswith("\\\\?\\volume{") and special.endswith("}\\"):
+        return ""  # a disk of this computer that has a folder instead of a letter
+    return target[4:] if special[:4] == "\\\\?\\" and special[5:7] == ":\\" else target
+
+
+def network_share_error(path):
+    """Why the file at path may not be opened, or None. The share that the open .blend
+    is on has the user's Windows login anyway."""
+    shares = network_shares(path)
+    if not shares or not shares - network_shares(bpy.data.filepath):
+        return None
+    return (f"{path!r} is on a network share, and opening it could give away the user's Windows login. "
+            "Ask them to copy the file to this computer")
+
+
 def read_media_file(path, kind):
     """(bytes, content type) of a local image or video. They go to a generation
     service, so a path to anything else (a key file, a config) raises ValueError."""
-    path = osp.abspath(osp.expanduser(str(path)))
+    path = osp.expanduser(str(path))
+    refused = network_share_error(path)
+    if refused:
+        raise ValueError(refused)
+    path = osp.abspath(path)
     if not osp.isfile(path):
         raise ValueError(f"File not found: {path}. Give an absolute file path or an http(s) URL.")
     limit = FAL_VIDEO_MAX_BYTES if kind == "video" else FAL_IMAGE_MAX_BYTES
@@ -7286,6 +7379,13 @@ def tag_generated(obj, source, task=None, premium_job=None):
         obj["mcp_source_time"] = time.time()
 
 
+def generator_of(obj):
+    """Which generator made obj, or None. The mark is saved in the .blend, where a
+    stranger can write anything, so only the names of generators count."""
+    source = obj.get("mcp_source")
+    return source if source in (*PREMIUM_SERVER_MODELS, *PREMIUM_SERVER_MODELS.values()) else None
+
+
 def rig_source(obj, provider, premium):
     """(kind, id, reason): ("task", Tripo or Meshy task id) on the user's own
     key, ("job", Premium job id) through Premium, or (None, None, why the
@@ -7295,7 +7395,8 @@ def rig_source(obj, provider, premium):
         return None, None, "it wasn't generated by Tripo or Meshy in this add-on"
     if obj.get("mcp_source_vertices") != len(obj.data.vertices):
         return None, None, "its mesh was edited after it was generated"
-    age = time.time() - float(obj.get("mcp_source_time") or 0)
+    made_at = obj.get("mcp_source_time")
+    age = time.time() - (made_at if isinstance(made_at, (int, float)) else 0)
     if premium and obj.get("mcp_source_job"):
         limit = RIG_SOURCE_MAX_AGE_S.get(source, min(RIG_SOURCE_MAX_AGE_S.values()))
         if age > limit:
@@ -7305,13 +7406,28 @@ def rig_source(obj, provider, premium):
         if age > RIG_SOURCE_MAX_AGE_S[provider]:
             return None, None, f"{source.capitalize()} no longer keeps the generated model"
         return "task", obj["mcp_source_task"], None
-    return None, None, f"it was generated by {source}, not {provider}, or on another key"
+    maker = generator_of(obj) or "another service"
+    return None, None, f"it was generated by {maker}, not {provider}, or on another key"
+
+
+def stereo_image_error():
+    """Why nothing may be exported as glTF now, or None. The exporter saves images again.
+    One with several views becomes a file per view, under names stored in the image, which
+    can come from the open file and lead to any folder."""
+    for image in bpy.data.images:
+        if image.is_multiview and image.type != "RENDER_RESULT":
+            return (f"image {image.name!r} has several views (stereo), which a GLB can't hold. "
+                    "Copy its pixels to a new image and use that")
+    return None
 
 
 def export_rig_glb(obj, directory, max_bytes):
     """Write obj as a GLB in its own frame: no location, rotation or scale, so
     the front it was modelled with (-Y) is the GLB's +Z, the way rigging
     services expect a character to face. Modifiers are applied."""
+    refused = stereo_image_error()
+    if refused:
+        raise ValueError(refused)
     path = osp.join(directory, "model.glb")
     copy = obj.copy()
     selected = list(bpy.context.selected_objects)
@@ -7336,7 +7452,7 @@ def export_rig_glb(obj, directory, max_bytes):
             bpy.context.view_layer.objects.active = active
     size = os.path.getsize(path)
     if size > max_bytes:
-        raise ValueError(f"{obj.name} exports to a {size // (1024 * 1024)} MB GLB; this service takes up to "
+        raise ValueError(f"{obj.name!r} exports to a {size // (1024 * 1024)} MB GLB; this service takes up to "
                          f"{max_bytes // (1024 * 1024)} MB. Decimate it or shrink its textures first.")
     return path
 
@@ -7440,7 +7556,7 @@ def rig_target(object_name):
     if obj is None:
         return None, {"error": f"No object named {object_name!r}."}
     if obj.type != "MESH":
-        return None, {"error": f"{obj.name} is a {obj.type.lower()}, not a mesh. Rig a mesh object."}
+        return None, {"error": f"{obj.name!r} is a {obj.type.lower()}, not a mesh. Rig a mesh object."}
     return obj, None
 
 
@@ -7508,9 +7624,17 @@ def worldlabs_images(image):
     cameras share one world)."""
     if re.match(r"^https?://", image, re.IGNORECASE):
         return [_worldlabs_image(_fetch_public_image(image), image)]
+    refused = network_share_error(image)
+    if refused:
+        raise ValueError(refused)
     if osp.isdir(image):
         paths = sorted(osp.join(image, name) for name in os.listdir(image)
-                       if osp.isfile(osp.join(image, name)) and name.lower().endswith(WORLDLABS_IMAGE_SUFFIXES))
+                       if name.lower().endswith(WORLDLABS_IMAGE_SUFFIXES))
+        for path in paths:
+            refused = network_share_error(path)  # it can be a link
+            if refused:
+                raise ValueError(refused)
+        paths = [path for path in paths if osp.isfile(path)]
         if not paths:
             raise ValueError(f"No PNG, JPEG or WebP images in {image}.")
         if len(paths) > WORLDLABS_MAX_IMAGES:
@@ -8200,6 +8324,9 @@ def _is_image_bytes(data):
 def _read_image_file(path):
     """A local image's bytes. They go to a generation service, so a path to
     anything but an image (a key file, a config) raises ValueError."""
+    refused = network_share_error(str(path))
+    if refused:
+        raise ValueError(refused)
     with open(path, "rb") as f:
         data = f.read()
     if not _is_image_bytes(data):
@@ -8293,7 +8420,7 @@ def premium_create_job(model, quality="standard", text_prompt=None, image=None, 
 
 
 def _premium_job(job_id):
-    return premium_request("GET", f"/jobs/{quote(str(job_id), safe='')}")
+    return premium_request("GET", f"/jobs/{url_part(job_id)}")
 
 
 def _premium_job_files(job):
@@ -8511,6 +8638,9 @@ _PREMIUM_WORLD_STATUS = {"succeeded": "SUCCEEDED", "failed": "FAILED"}
 def premium_create_worldlabs_job(text_prompt=None, image=None, name=None, quality="standard", **_unused):
     if not worldlabs_supported():
         return {"error": worldlabs_needs_blender()}
+    refused = image and network_share_error(str(image).strip())
+    if refused:
+        return {"error": refused}
     if image and osp.isdir(str(image)):
         return {"error": "Through Premium, World Labs takes one image, not a folder. Pass one image, or use "
                          "your own World Labs Atlas API key for several photos of one place."}
@@ -9744,7 +9874,7 @@ def renderboy_upload(client, path, sha256, size, name, progress=None, storing=No
         if not upload.get("id"):
             _renderboy_stop.wait(2)
             continue
-        status, error = client.request("GET", f"/v1/uploads/{quote(upload['id'], safe='')}",
+        status, error = client.request("GET", f"/v1/uploads/{url_part(upload['id'])}",
                                        params={"wait_seconds": RENDERBOY_WAIT_SECONDS},
                                        timeout=(10, RENDERBOY_WAIT_SECONDS + 30))
         held = ((status or {}).get("upload") or {}) if not error else {}
@@ -9776,7 +9906,7 @@ def _renderboy_follow_worker(client, job_id):
     failures = 0
     try:
         while not _renderboy_stop.is_set():
-            job, error = client.request("GET", f"/v1/jobs/{quote(job_id, safe='')}",
+            job, error = client.request("GET", f"/v1/jobs/{url_part(job_id)}",
                                         params={"wait_seconds": RENDERBOY_WAIT_SECONDS},
                                         timeout=(10, RENDERBOY_WAIT_SECONDS + 30))
             if error:
@@ -10018,7 +10148,7 @@ def renderboy_check(job_id=None):
 
 
 def _renderboy_cancel_worker(client, job_id):
-    job, error = client.request("POST", f"/v1/jobs/{quote(job_id, safe='')}/cancel")
+    job, error = client.request("POST", f"/v1/jobs/{url_part(job_id)}/cancel")
     if error:
         with _renderboy_lock:
             _renderboy_job_errors[job_id] = error
@@ -10043,7 +10173,7 @@ def renderboy_cancel(job_id):
 
 
 def _renderboy_resume_worker(client, job_id, body):
-    job, error = client.request("POST", f"/v1/jobs/{quote(job_id, safe='')}/resume", body)
+    job, error = client.request("POST", f"/v1/jobs/{url_part(job_id)}/resume", body)
     if not error:
         # Kept before the resume counts as answered, so a check never sees the old ending.
         _renderboy_remember_job(job, client)
@@ -10188,7 +10318,7 @@ def _renderboy_fetch_worker(client, job_id, fetch):
 
     items, after, job = [], 0, None
     while True:
-        page, error = client.request("GET", f"/v1/jobs/{quote(job_id, safe='')}/frames", params={"after": after})
+        page, error = client.request("GET", f"/v1/jobs/{url_part(job_id)}/frames", params={"after": after})
         if error:
             _renderboy_note_error(error, job_id, client)
             return update(state="failed", error=error)

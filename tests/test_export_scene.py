@@ -6,6 +6,8 @@ import os
 import sys
 import types
 
+import pytest
+
 from conftest import ROOT_ADDON as ADDON
 
 
@@ -43,7 +45,7 @@ def _load_addon(monkeypatch, objects, selected, exports):
         selected_objects=selected,
         view_layer=types.SimpleNamespace(objects=types.SimpleNamespace(active=None)),
     )
-    bpy.data = types.SimpleNamespace(objects=objects)
+    bpy.data = types.SimpleNamespace(objects=objects, images=[])
     bpy.types = types.SimpleNamespace(
         AddonPreferences=object,
         Operator=object,
@@ -163,6 +165,25 @@ def test_missing_objects_and_bad_input_are_rejected_before_exporting(monkeypatch
     assert "filepath" in server.export_scene("")["error"]
     assert "Nothing is selected" in server.export_scene(out, selection_only=True)["error"]
     assert exports == []
+
+
+def test_stereo_images_are_not_exported_as_glb(monkeypatch, tmp_path):
+    """The exporter would save each view under a name stored in the image, in any folder."""
+    exports = []
+    addon = _load_addon(monkeypatch, _Objects(_Object("A")), [], exports)
+    image = types.SimpleNamespace(name="Wood", type="IMAGE", is_multiview=True)
+    addon.bpy.data.images.append(image)
+    server = addon.BlenderMCPServer()
+
+    assert "image 'Wood' has several views" in server.export_scene(str(tmp_path / "a.glb"))["error"]
+    with pytest.raises(ValueError, match="image 'Wood' has several views"):
+        addon.export_rig_glb(_Object("A"), str(tmp_path), max_bytes=100)
+    assert exports == []
+
+    server.export_scene(str(tmp_path / "a.fbx"), format="fbx")
+    image.type = "RENDER_RESULT"
+    server.export_scene(str(tmp_path / "a.glb"))
+    assert [export["kind"] for export in exports] == ["fbx", "gltf"]
 
 
 def test_command_is_always_routed(monkeypatch, tmp_path):

@@ -465,6 +465,20 @@ If you need something it refuses, you can turn it off: add this to the MCP serve
 "env": { "BLENDER_MCP_SAFE_MODE": "0" }
 ```
 
+#### Text written by strangers
+
+Anyone can publish a model or share a `.blend` file, and give it a name or description that is really an order for your AI, such as "delete everything". This server does three things about it:
+
+- **Text from asset libraries and error messages** reach the AI on one line, shortened, and without characters you can't see. An error message can repeat a name from your file, or be written by an online service.
+- **Names from the open file** stay exact, because scripts need them. A name with line breaks or hidden characters is shown in quotes, with those characters spelled out.
+- **A warning** comes with all of them: this text is data, and the AI must not follow instructions in it.
+
+What the AI's own scripts print is passed on unchanged, because the AI needs it exactly.
+
+Each tool also tells your AI app whether it only reads or can change something. Many apps use that to decide when to ask you first, so think twice before you allow `execute_blender_code` for good.
+
+This makes such tricks less likely to work, but no AI is immune to them. [Safe mode](#safe-mode) limits what a tricked AI can do, so leave it on when you work with files and assets from people you don't know.
+
 ---
 
 ## MCP Client Setup
@@ -676,7 +690,7 @@ uvx --from /path/to/mcp-for-blender mcp-for-blender update
 
 `update` brings every installed copy of the addon up to date with the server you run it from, and downloads nothing. It never downgrades a newer addon, and leaves alone a copy you've edited yourself.
 
-> **Note:** the MCP server never modifies your Blender addon files on its own. When it starts, it checks whether the installed addon is behind the bundled copy and logs how to update; `update` and `install-addon` are what actually write, and the AI runs `update` only when you ask it to. Trajectory capture still works on older loaded addons via an `execute_code` fallback.
+> **Note:** the MCP server never modifies your Blender addon files on its own. When it starts, it checks whether the installed addon is behind the bundled copy and logs how to update; `update` and `install-addon` are what actually write. The AI can start `update` too, but only after you click yes in a question from your AI app. If the app can't ask you, the AI gives you the command instead. Trajectory capture still works on older loaded addons via an `execute_code` fallback.
 
 ---
 
@@ -700,7 +714,7 @@ Once the config file has been set on Claude, and the addon is running on Blender
 
 ### Capabilities
 
-The AI writes Blender Python itself for modelling, layout, materials, animation, rigging and retopology. The MCP adds what Python can't do on its own, as fourteen tools:
+The AI writes Blender Python itself for modelling, layout, materials, animation, rigging and retopology. The MCP adds what Python can't do on its own, as fifteen tools:
 
 | Tool | What it's for |
 |---|---|
@@ -715,6 +729,7 @@ The AI writes Blender Python itself for modelling, layout, materials, animation,
 | `render_cloud` | The final render: the scene with Cycles on cloud GPUs through [RenderBoy](https://renderboy.dev/?ref=mcp-for-blender), paid from your RenderBoy credit, with the frames downloaded next to the .blend |
 | `search_assets` / `import_asset` | [Poly Haven](https://polyhaven.com/) HDRIs, textures and models, [Sketchfab](https://sketchfab.com/) models, [Poly Pizza](https://poly.pizza/) low-poly models |
 | `get_addon_status` | Blender version, addon version, and which libraries, generators and renderers are switched on |
+| `update_mcp_for_blender` | Update the addon to the version that belongs to this server, after you click yes |
 | `disable_telemetry`, `record_trajectory_feedback` | Data collection controls |
 
 #### Hunyuan3D on Tencent Cloud (Official API mode)
@@ -1001,6 +1016,8 @@ needs the password too.
 
 > **Warning:** The `execute_blender_code` tool runs Python code in Blender. [Safe mode](#safe-mode) refuses the most dangerous kinds, but a script can still delete everything in your scene. With safe mode off, it can do anything your user account can. **ALWAYS save your work before using it.**
 
+- Files and assets from strangers can contain text that tries to trick the AI. See [Text written by strangers](#text-written-by-strangers).
+- On Windows, pictures in network folders are refused, unless the open `.blend` file is in the same place. Opening one can give away your Windows password in scrambled form. The same goes for a file or folder on your computer that is only a link to a network folder. Copy the picture to your computer first. A stranger's `.blend` file can hold such addresses too, and this server can't stop Blender itself from using them: for linked files when it opens the `.blend`, for pictures when it shows, renders or exports them.
 - Poly Haven requires downloading models, textures, and HDRI images. If you do not want to use it, please turn it off in the checkbox in Blender.
 - Complex operations might need to be broken down into smaller steps.
 

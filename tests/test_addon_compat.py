@@ -7,6 +7,7 @@ import pytest
 
 from blender_mcp import server
 from blender_mcp.addon_manager import AddonHandshake
+from blender_mcp.prompt_safety import OUTSIDE_TEXT_NOTE
 
 
 class FakeBlender:
@@ -57,4 +58,4 @@ def test_hunyuan_quality_reaches_only_addons_that_accept_it(monkeypatch, protoco
 def test_tripo_explains_itself_when_the_addon_has_no_tripo(monkeypatch, kwargs):
     _connect(monkeypatch, 9, error="Unknown command type: x")
     out = asyncio.run(server.generate_3d(None, **kwargs))
-    assert out == f"Error: {server.TRIPO_UNAVAILABLE}"
+    assert out == f"Error: {server.TRIPO_UNAVAILABLE}\n{OUTSIDE_TEXT_NOTE}"

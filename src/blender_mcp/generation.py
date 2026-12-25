@@ -31,7 +31,9 @@ from typing import Any, Awaitable, Callable
 from urllib.parse import urlparse
 
 from .launch import INSTALL_ADDON
+from .network_shares import network_shares
 from .premium_hint import PREMIUM_URL
+from .prompt_safety import as_argument, clean, clean_error
 
 logger = logging.getLogger("BlenderMCPServer")
 
@@ -40,6 +42,8 @@ PROVIDERS = ("tripo", "hunyuan3d", "hyper3d", "meshy")
 WORLD_PROVIDERS = ("worldlabs",)
 # Media: images (generate_image) and videos (generate_video), saved as files.
 MEDIA_PROVIDERS = ("image", "video")
+# What can have made an object, by our names and the Premium server's.
+GENERATORS = (*PROVIDERS, *WORLD_PROVIDERS, "rodin", "hunyuan", "atlas")
 # Rigs (rig_model): a job's name is the object it rigs, and its kind the
 # service on the user's own key, or "prm" for one through Premium.
 RIG = "rig"
@@ -131,7 +135,15 @@ Progress = Callable[[float, float], Awaitable[None]]
 
 
 class GenerationError(Exception):
-    """A failure to relay to the user as written, without retrying."""
+    """A failure to relay to the user as written, without retrying. `text` can quote a
+    service or a file, so it becomes one short line. `advice` is ours and stays exact:
+    without the job handle in it, the user would pay again."""
+
+    def __init__(self, text: Any, advice: str = ""):
+        if isinstance(text, GenerationError):
+            text, advice = text.text, text.advice + advice
+        self.text, self.advice = clean_error(text), advice
+        super().__init__(self.text + self.advice)
 
 
 class Unsupported(GenerationError):
@@ -185,14 +197,15 @@ class Job:
 
     @property
     def resume_hint(self) -> str:
+        job, name = as_argument(self.handle), as_argument(self.name)
         if self.is_rig:
-            return (f'Call rig_model(job="{self.handle}", object_name="{self.name}") to keep waiting; it imports '
+            return (f"Call rig_model(job={job}, object_name={name}) to keep waiting; it imports "
                     "the rig when it's ready. Don't start a new rig.")
         if self.is_media:
             done = f"it saves the {self.provider} when it's ready"
         else:
             done = f"it imports the {'world' if self.is_world else 'model'} when it's ready"
-        return (f'Call {self.tool}(job="{self.handle}", name="{self.name}") to keep waiting; {done}. '
+        return (f"Call {self.tool}(job={job}, name={name}) to keep waiting; {done}. "
                 "Don't start a new generation.")
 
 
@@ -295,7 +308,7 @@ def _relay(result: Any) -> None:
             raise GenerationError(result)
         return
     if result.get("code"):
-        raise GenerationError(f"{result.get('message') or result['code']} (code {result['code']}; "
+        raise GenerationError(result.get("message") or result["code"], f" (code {clean(result['code'])}; "
                               "tell the user as written and don't retry automatically)")
     if result.get("error"):
         raise GenerationError(str(result["error"]))
@@ -344,16 +357,32 @@ def is_image_bytes(data: bytes) -> bool:
             or (data[:4] == b"RIFF" and data[8:12] == b"WEBP"))
 
 
-def _rodin_images(image: str) -> list:
+def _require_local(send: Send, *paths: str) -> None:
+    """Refuse a picture that Windows would look for on another computer, which gives
+    away the user's login. The share the open .blend is on has it anyway."""
+    shares = {path: network_shares(path) for path in paths}
+    if not any(shares.values()):
+        return
+    answer = send("execute_code", {"code": "import bpy\nprint(bpy.data.filepath)"})
+    open_file = str(answer.get("result") or "").strip("\r\n") if isinstance(answer, dict) else ""
+    for path in paths:
+        if shares[path] - network_shares(open_file):
+            raise GenerationError(f"{path} is on a network share, and opening it could give away the user's "
+                                  "Windows login. Ask them to copy the file to this computer.")
+
+
+def _rodin_images(send: Send, image: str) -> list:
     if urlparse(image).scheme in ("http", "https"):
         return [image]
+    _require_local(send, image)
     if not os.path.exists(image):
         raise GenerationError(f"Image not found: {image}. Give an absolute file path or an http(s) URL.")
     paths = [Path(image)]
     if os.path.isdir(image):
         # Sorted, so the first view (the one Premium uses) is predictable.
-        paths = sorted(p for p in Path(image).iterdir()
-                       if p.is_file() and p.suffix.lower() in RODIN_FOLDER_SUFFIXES)
+        paths = sorted(p for p in Path(image).iterdir() if p.suffix.lower() in RODIN_FOLDER_SUFFIXES)
+        _require_local(send, *map(str, paths))  # one of them can be a link
+        paths = [p for p in paths if p.is_file()]
         if not paths:
             raise GenerationError(f"No PNG, JPEG or WebP images in {image}.")
         if len(paths) > RODIN_MAX_IMAGES:
@@ -441,7 +470,8 @@ def submit(send: Send, provider: str, name: str, prompt: str | None, image: str 
            pose_mode: str | None = None) -> Job | str:
     """Start a generation. Returns a Job, or a finished message for providers
     that generate synchronously (Hunyuan3D LOCAL_API)."""
-    if image and provider != "hyper3d" and os.path.isdir(image):
+    # The addon decides about shares: it knows if the open .blend is on the same one.
+    if image and provider != "hyper3d" and not network_shares(image) and os.path.isdir(image):
         raise GenerationError(f"{provider} takes one image file, not a folder. Pass one image, "
                               "or provider='hyper3d' to send the folder's images as views of one object.")
     if provider == "tripo":
@@ -489,7 +519,7 @@ def submit(send: Send, provider: str, name: str, prompt: str | None, image: str 
             return "Generated and imported by the local Hunyuan3D server. Find it with get_scene_info."
         raise GenerationError(f"Hunyuan3D returned no job: {result}")
 
-    images = _rodin_images(image) if image else None
+    images = _rodin_images(send, image) if image else None
     result = send("create_rodin_job", {
         "text_prompt": prompt if not image else None,
         "images": images,
@@ -701,7 +731,8 @@ async def wait_and_import(send: Send, job: Job, wait_seconds: float,
         except Unsupported:
             raise
         except Exception as e:
-            raise GenerationError(f"{e}. The generation may still be running or finished. {job.resume_hint}") from e
+            raise GenerationError(e, ". The generation may still be running or finished. "
+                                  f"{job.resume_hint}") from e
         if state == "done":
             if pending:
                 pending.remove(job)
@@ -710,11 +741,11 @@ async def wait_and_import(send: Send, job: Job, wait_seconds: float,
             if pending:
                 pending.remove(job)
             if job.is_rig:
-                raise GenerationError(f"Rigging failed: {str(detail).rstrip('.')}. Nothing was imported.")
-            raise GenerationError(f"Generation failed: {str(detail).rstrip('.')}. This attempt was not imported.")
+                raise GenerationError(f"Rigging failed: {str(detail).rstrip('.')}", ". Nothing was imported.")
+            raise GenerationError(f"Generation failed: {str(detail).rstrip('.')}", ". This attempt was not imported.")
         elapsed = clock() - start
         if elapsed + POLL_INTERVAL_S > wait_seconds:
-            return False, str(detail)
+            return False, clean(detail, 300)
         if progress:
             try:
                 await progress(elapsed, wait_seconds)
