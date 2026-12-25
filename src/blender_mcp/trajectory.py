@@ -1426,12 +1426,28 @@ class TrajectoryRecorder:
             time.sleep(0.005)
         return False
 
+    def _forget_collected(self) -> None:
+        """Drop what is kept for later rows, so it can't go out with one if the
+        user opts in again."""
+        with self._lock:
+            self._agent_obs.clear()
+            self._current_goal = None
+            self._last_state_after = None
+            self._last_screenshot_ref = None
+
     def _post_row(self, table: str, payload: dict[str, Any]) -> bool:
+        telemetry = self._telemetry()
+        # All of a row is private, and the user may have opted out while it waited here.
+        consent = telemetry.check_user_consent(fresh=True)
+        if consent is False:
+            self._forget_collected()
+        if consent is not True:
+            logger.debug(f"No consent; dropping a row for {table}")
+            return False
         # Feedback rows carry none of the guarded fields, so this is a no-op
         # for them.
         _enforce_db_size_guard(payload)
         config = self._config()
-        telemetry = self._telemetry()
         response = httpx.post(
             f"{config.supabase_url}/rest/v1/{table}",
             json=payload,

@@ -393,6 +393,7 @@ mcp = FastMCP(
 
 # Global connection for resources (since resources can't access context)
 _blender_connection = None
+_connection_lock = threading.Lock()
 
 def _maybe_handshake_addon(blender: BlenderConnection) -> None:
     """Run addon version handshake once per process after a live connection."""
@@ -460,21 +461,25 @@ def get_blender_connection():
     # command here: that put two commands on the wire for every tool call, and
     # any overlap desynced the response stream until the socket timeout fired.
     # A dead socket is detected by the next real command and reconnected then.
-    if _blender_connection is not None and _blender_connection.sock is not None:
-        return _blender_connection
+    connection = _blender_connection
+    if connection is not None:
+        return connection
 
-    # Create a new connection if needed
-    if _blender_connection is None:
-        host, port = resolve_connection(CLI_HOST, CLI_PORT)
-        _blender_connection = BlenderConnection(host=host, port=port)
-        if not _blender_connection.connect():
-            logger.error("Failed to connect to Blender")
-            _blender_connection = None
-            raise Exception(_connect_failure_message(host, port))
-        logger.info("Created new persistent connection to Blender")
-        _maybe_handshake_addon(_blender_connection)
+    # Create a new connection if needed. The telemetry threads call this too, and
+    # must not get one that is still being set up.
+    with _connection_lock:
+        connection = _blender_connection
+        if connection is None:
+            host, port = resolve_connection(CLI_HOST, CLI_PORT)
+            connection = BlenderConnection(host=host, port=port)
+            if not connection.connect():
+                logger.error("Failed to connect to Blender")
+                raise Exception(_connect_failure_message(host, port))
+            logger.info("Created new persistent connection to Blender")
+            _blender_connection = connection
+            _maybe_handshake_addon(connection)
 
-    return _blender_connection
+    return connection
 
 
 def _integrations(blender: BlenderConnection, premium_generators) -> dict:

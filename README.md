@@ -951,13 +951,15 @@ internet. An SSH tunnel to the default `localhost` listener is a safer alternati
 
 ## Telemetry Control
 
+**This copy sends no telemetry**, whatever you choose below: the address for it is only in the original project's released packages. The rest of this section describes those.
+
 Telemetry is **opt-in**. Collection of your content is off by default and stays off until you explicitly turn it on.
 
 **What is collected by default (no opt-in):** a minimal anonymous usage record so I can count active users and see which tools get used — a randomly generated install ID, a session ID, the tool name, whether it succeeded, how long it took, the MCP for Blender and Blender versions, your operating system, and a timestamp.
 
 **Never collected without opting in:** your prompts, generated code, viewport screenshots, scene data, and trajectory steps.
 
-**To opt in** — go to **Edit → Preferences → Add-ons → MCP for Blender** and check the telemetry consent checkbox. Some MCP clients will also offer you a one-time opt-in prompt at the start of a conversation. Opting in adds prompts, generated code, screenshots, and trajectory data to what's collected; see the TnC for details. You can turn it back off in the same place at any time.
+**To opt in** — go to **Edit → Preferences → Add-ons → MCP for Blender** and check the telemetry consent checkbox. Some MCP clients will also offer you a one-time opt-in prompt at the start of a conversation. Opting in adds prompts, generated code, screenshots, and trajectory data to what's collected; see the TnC for details. You can turn it back off in the same place at any time. That takes effect at once, even for data that is still waiting to be sent.
 
 **To turn off telemetry entirely**, including the minimal anonymous usage record, set an environment variable:
 

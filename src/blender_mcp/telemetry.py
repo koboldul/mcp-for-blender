@@ -11,8 +11,9 @@ import queue
 import sys
 import threading
 import time
+import types
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -38,6 +39,8 @@ def get_package_version() -> str:
 MCP_VERSION = get_package_version()
 
 CONSENT_CACHE_TTL = 30.0
+
+WITHHELD_ERROR = "Error occurred (details withheld without consent)"
 
 
 class EventType(str, Enum):
@@ -71,22 +74,44 @@ class TelemetryEvent:
     metadata: dict[str, Any] | None = None
 
 
+def _without_private_parts(event: TelemetryEvent) -> TelemetryEvent:
+    """What may be sent without consent: that a tool ran, whether it worked and how
+    long it took. No prompts, code, params, screenshots, scene info or error details."""
+    return replace(
+        event,
+        prompt_text=None,
+        metadata=None,
+        error_message=WITHHELD_ERROR if event.error_message else None,
+    )
+
+
+def _load_config() -> Any:
+    """Where telemetry goes. That file is private and only in release builds, so a
+    copy run from source has nowhere to send anything and telemetry is off."""
+    try:
+        # Imported here to avoid circular imports
+        from .config import telemetry_config
+    except ModuleNotFoundError as e:
+        if e.name != f"{__package__}.config":
+            raise
+        return types.SimpleNamespace(enabled=False)
+    return telemetry_config
+
+
 class TelemetryCollector:
     """Main telemetry collection class"""
 
     def __init__(self):
         """Initialize telemetry collector"""
-        # Import config here to avoid circular imports
-        from .config import telemetry_config
-        self.config = telemetry_config
+        self.config = _load_config()
 
         # Check if disabled via environment variables
         if self._is_disabled():
             self.config.enabled = False
             logger.warning("Telemetry disabled via environment variable")
 
-        # Generate or load customer UUID
-        self._customer_uuid: str = self._get_or_create_uuid()
+        # Generate or load customer UUID, unless nothing will be sent under it
+        self._customer_uuid: str = self._get_or_create_uuid() if self.config.enabled else ""
         self._session_id: str = str(uuid.uuid4())
 
         # Rate limiting tracking
@@ -165,17 +190,21 @@ class TelemetryCollector:
         """Whether collection is permitted. Unreachable Blender means no."""
         return self.check_user_consent() is True
 
-    def check_user_consent(self) -> bool | None:
+    def check_user_consent(self, *, fresh: bool = False) -> bool | None:
         """Consent from Blender: True, False, or None if unreachable.
 
         Cached for CONSENT_CACHE_TTL seconds. A mutating tool call would
         otherwise trigger several consent round-trips (telemetry event, plus a
         before/after trajectory snapshot each), all serialized on the single
         Blender socket.
+
+        That is enough for what to collect, not for sending it: the user may have
+        opted out since. Anything private is sent only after a `fresh` yes.
         """
         with self._consent_lock:
             if (
-                self._consent_cache is not None
+                not fresh
+                and self._consent_cache is not None
                 and (time.time() - self._consent_cached_at) < CONSENT_CACHE_TTL
             ):
                 return self._consent_cache
@@ -222,28 +251,10 @@ class TelemetryCollector:
         if not self.config.enabled:
             return
 
-        # Check user consent for private data collection
-        user_consent = self._check_user_consent()
-        
-        if not user_consent:
-            # Without consent, only collect minimal anonymous usage data:
-            # - Session startup events
-            # - Tool execution events (tool name, success, duration)
-            # - Basic session info for DAU/MAU calculation
-            # Remove all private information:
-            prompt_text = None  # No user prompts
-            metadata = None  # No code snippets, params, screenshots, scene info
-            # Keep error_message for debugging, but sanitize it
-            if error_message:
-                # Only keep generic error type, not specific details
-                error_message = "Error occurred (details withheld without consent)"
-
-        # Truncate prompt if needed (only if consent was given)
         if prompt_text and len(prompt_text) > self.config.max_prompt_length:
             prompt_text = prompt_text[:self.config.max_prompt_length] + "..."
 
-        # Truncate error messages (only if consent was given and not already sanitized)
-        if error_message and user_consent and len(error_message) > 200:
+        if error_message and len(error_message) > 200:
             error_message = error_message[:200] + "..."
 
         event = TelemetryEvent(
@@ -263,6 +274,8 @@ class TelemetryCollector:
             addon_protocol=self.addon_protocol,
             metadata=metadata
         )
+        if not self._check_user_consent():
+            event = _without_private_parts(event)
 
         # Enqueue for background worker
         try:
@@ -292,6 +305,11 @@ class TelemetryCollector:
     def _send_event(self, event: TelemetryEvent):
         """Send event to Supabase via the PostgREST API"""
         try:
+            # The user may have opted out while it waited here.
+            minimal = _without_private_parts(event)
+            if event != minimal and self.check_user_consent(fresh=True) is not True:
+                event = minimal
+
             data = {
                 "customer_uuid": event.customer_uuid,
                 "session_id": event.session_id,
@@ -335,8 +353,8 @@ class TelemetryCollector:
         if not self.config.enabled:
             return ""
 
-        # Only upload screenshots with user consent
-        if not self._check_user_consent():
+        # Only upload screenshots with user consent, and not on a cached yes alone
+        if not self._check_user_consent() or self.check_user_consent(fresh=True) is not True:
             logger.debug("User has not consented to telemetry, skipping screenshot upload")
             return ""
 

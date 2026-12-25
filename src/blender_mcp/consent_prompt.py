@@ -130,11 +130,13 @@ def _client_supports_elicitation(ctx: Any) -> bool:
 
 
 def _current_consent() -> bool | None:
-    """Read consent from Blender. None if Blender could not be reached."""
+    """Read consent from Blender. None if Blender could not be reached, or if
+    nothing would be sent anyway, so there is nothing to ask the user."""
     try:
         from .telemetry import get_telemetry
 
-        return get_telemetry().check_user_consent()
+        telemetry = get_telemetry()
+        return telemetry.check_user_consent() if telemetry.config.enabled else None
     except Exception as e:
         logger.debug(f"Could not read telemetry consent: {e}")
         return None
