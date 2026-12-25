@@ -582,8 +582,12 @@ async def _run_update() -> str:
     if not update_cli.updates_through_pypi():
         return await _update_addon_from_bundle()
     try:
+        # MCP clients start this server inside the project that is open, and `-m` looks for
+        # blender_mcp in the current folder first. So run from Python's own folder, and leave
+        # the current one off the import path (PYTHONSAFEPATH, from Python 3.11).
         proc = await asyncio.to_thread(
             subprocess.run, [sys.executable, "-m", "blender_mcp", "update"],
+            cwd=sys.prefix, env={**os.environ, "PYTHONSAFEPATH": "1"},
             capture_output=True, text=True, errors="replace", timeout=300)
     except Exception as e:
         return json.dumps({"updated": False, "error": str(e),

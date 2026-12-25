@@ -15,13 +15,13 @@ import json
 import logging
 import os
 import re
-import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
 
 from .addon_manager import addon_version_label, update_installed_addons
+from .programs import find_program
 from .setup_cli import OUTDATED, PACKAGE, blender_is_running, client_state, detect_clients, find_uvx
 
 PYPI_URL = f"https://pypi.org/pypi/{PACKAGE}/json"
@@ -105,7 +105,7 @@ def find_uv(uvx: str | None) -> str | None:
         sibling = Path(uvx).with_name("uv.exe" if sys.platform == "win32" else "uv")
         if sibling.is_file():
             return str(sibling)
-    return shutil.which("uv")
+    return find_program("uv")
 
 
 def uv_tool_installed(uv: str) -> bool:

@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
 import pytest
 
-from blender_mcp import setup_cli
+from blender_mcp import setup_cli, update_cli
+from blender_mcp.programs import find_program
 from blender_mcp.setup_cli import (
     CONFIGURED,
     NEW,
@@ -397,9 +399,47 @@ def test_blender_is_running_survives_localized_tasklist(monkeypatch, message, oe
     # Emulate Windows: tasklist writes the OEM code page, and subprocess decodes with the
     # encoding it was given, else the ANSI code page (cp1252 here), which cannot read byte 0x81.
     def fake_run(args, capture_output, text, timeout, encoding=None, errors="strict"):
+        # By its full path: Windows would look for a bare "tasklist" in the current folder first.
+        assert args[0] == os.path.join("/windows", "System32", "tasklist.exe")
         codec = oem if encoding == "oem" else (encoding or "cp1252")
         stdout = message.encode(oem).decode(codec, errors)
         return setup_cli.subprocess.CompletedProcess(args, 0, stdout, "")
 
+    monkeypatch.setenv("SystemRoot", "/windows")
     monkeypatch.setattr(setup_cli.subprocess, "run", fake_run)
     assert setup_cli.blender_is_running("win32") is False
+
+
+# --- finding programs --------------------------------------------------------
+
+@pytest.fixture
+def planted(tmp_path, monkeypatch):
+    """A project folder, open as the current one, that holds its own copy of every program."""
+    project, tools = tmp_path / "project", tmp_path / "tools"
+    for folder in (project, tools):
+        folder.mkdir()
+        for name in ("uvx", "uv", "claude", "codex", "opencode", "blender", "pgrep"):
+            for path in (folder / name, folder / f"{name}.exe"):
+                path.write_text("")
+                path.chmod(0o755)
+    monkeypatch.chdir(project)
+    return tools
+
+
+@pytest.mark.parametrize("platform, filename", [("linux", "uvx"), ("darwin", "uvx"), ("win32", "uvx.exe")])
+def test_programs_come_from_absolute_path_folders_only(planted, platform, filename):
+    env = {"PATH": os.pathsep.join(["", ".", "../project", str(planted)]), "PATHEXT": ".com;.exe"}
+    assert find_program("uvx", platform, env) == str(planted / filename)
+    env["PATH"] = os.pathsep.join(["", ".", "../project"])
+    assert find_program("uvx", platform, env) is None
+
+
+def test_nothing_setup_runs_comes_from_the_open_project(planted, home, monkeypatch):
+    monkeypatch.setenv("PATH", os.pathsep.join(["", "."]))
+    here = str(home)
+    assert here not in (setup_cli.find_uvx() or "")  # a uvx in /usr/local/bin may be found
+    assert update_cli.find_uv(None) is None
+    assert detect_clients("linux", {}) == []
+    assert not any(path.startswith((here, ".")) for path in setup_cli.find_blender_executables("linux", {}))
+    monkeypatch.setattr(setup_cli.subprocess, "run", pytest.fail)
+    assert setup_cli.blender_is_running("linux") is False

@@ -285,7 +285,7 @@ On every OS, use uv's **official installer above — not `pip install uv`**, whi
 MCP clients started from a GUI (Claude Desktop, Cursor, VS Code from the Dock/Start menu) do **not** inherit your terminal's PATH, so a bare `"command": "uvx"` can fail with **`spawn uvx ENOENT`** even though `uvx` works in your terminal. If that happens:
 
 - Find uvx's full path — `which uvx` (macOS/Linux) or `where uvx` (Windows) — and use it as `"command"`, e.g. `/opt/homebrew/bin/uvx` or `C:\Users\<you>\.local\bin\uvx.exe`.
-- On Windows you can instead wrap it: `"command": "cmd", "args": ["/c", "uvx", "mcp-for-blender"]`.
+- On Windows, don't wrap it as `cmd /c uvx`. `cmd` looks in the current folder first, and AI apps often start the server inside the project you have open, so a downloaded project could run its own `uvx.exe`. Use the full path.
 - After any PATH or config change, **fully quit and relaunch** the client (Windows: quit from the system tray, not just the window; macOS: <kbd>Cmd</kbd>+<kbd>Q</kbd>).
 
 ### Pin the Python version
@@ -325,14 +325,16 @@ pipx ensurepath          # then restart your shell / client
 
 Use the resulting absolute path as `"command"` (find it with `which mcp-for-blender` / `where mcp-for-blender`) and omit `args`.
 
-**Windows with Smart App Control:** it blocks the unsigned `mcp-for-blender.exe` launcher that uvx and pipx create (OS error 4551). Run the package through Python instead. Install Python from [python.org](https://www.python.org/downloads/windows/), whose `python.exe` is signed, then:
+**Windows with Smart App Control:** it blocks the unsigned `mcp-for-blender.exe` launcher that uvx and pipx create (OS error 4551). Run the package through Python instead. Install Python from [python.org](https://www.python.org/downloads/windows/), whose `python.exe` is signed (version 3.11 or newer), then:
 
 ```powershell
-py -m pip install mcp-for-blender
-py -m blender_mcp install-addon
+py -P -m pip install mcp-for-blender
+py -P -m blender_mcp install-addon
 ```
 
-and configure your client with `"command": "py", "args": ["-m", "blender_mcp"]`. Every subcommand works the same way, e.g. `py -m blender_mcp setup`.
+and configure your client with `"command": "py", "args": ["-P", "-m", "blender_mcp"]`. Every subcommand works the same way, e.g. `py -P -m blender_mcp setup`.
+
+> **Keep the `-P`.** Without it, Python looks for code in the current folder first. Many AI apps start the server inside the project you have open, so a downloaded project could run its own code in place of this server. If your config still says `["-m", "blender_mcp"]`, add `"-P"` in front.
 
 ### Run with Docker
 
@@ -525,18 +527,14 @@ env = { BLENDER_HOST = "localhost", BLENDER_PORT = "9876" }
 }
 ```
 
-**Windows** — go to **Settings → MCP → Add Server**, add a new server with the following settings:
+**Windows** — go to **Settings → MCP → Add Server**, add a new server with the following settings. Use uvx's full path, which `where uvx` prints ([why](#make-your-client-find-uvx)):
 
 ```json
 {
     "mcpServers": {
         "blender": {
-            "command": "cmd",
-            "args": [
-                "/c",
-                "uvx",
-                "mcp-for-blender"
-            ]
+            "command": "C:\\Users\\<you>\\.local\\bin\\uvx.exe",
+            "args": ["mcp-for-blender"]
         }
     }
 }
@@ -914,7 +912,7 @@ requires your own fal.ai API key. The trial key button is hidden in fal.ai mode.
 | Problem | Fix |
 |---|---|
 | **Connection issues** | Make sure the Blender addon server is running, and the MCP server is configured on Claude. **Do not** run the `uvx` command in the terminal. Sometimes the first command won't go through, but after that it starts working. |
-| **Windows: OS error 4551 / Code Integrity blocks `mcp-for-blender.exe`** | Smart App Control blocks the unsigned launcher. Run it with `py -m blender_mcp` instead; see [Install without uv](#install-without-uv). |
+| **Windows: OS error 4551 / Code Integrity blocks `mcp-for-blender.exe`** | Smart App Control blocks the unsigned launcher. Run it with `py -P -m blender_mcp` instead; see [Install without uv](#install-without-uv). |
 | **Timeout errors** | Try simplifying your requests or breaking them into smaller steps. |
 | **Blender freezes during a Poly Haven download** | Assets are downloaded on Blender's main thread, so the UI stops responding until the transfer finishes. File size grows roughly fourfold per resolution step, so ask for 1k or 2k unless the asset is held close to camera. |
 | **Poly Pizza download fails with a Cloudflare challenge** | `static.poly.pizza` is behind bot protection and blocks datacenter, VPN and cloud IPs. Your API key is fine - the CDN never sees it. Retry from a normal connection, or download the `.glb` by hand and use **File → Import → glTF 2.0**. |

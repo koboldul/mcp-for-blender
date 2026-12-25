@@ -32,6 +32,7 @@ from .addon_manager import (
     find_existing_addon_installs,
     install_addon,
 )
+from .programs import find_program
 
 PACKAGE = "mcp-for-blender"
 OLD_PACKAGE = "blender-mcp"
@@ -152,7 +153,7 @@ def _opencode_config(env, which) -> Path | None:
     return config_dir / "opencode.json"
 
 
-def detect_clients(platform: str | None = None, env=None, which=shutil.which) -> list[Client]:
+def detect_clients(platform: str | None = None, env=None, which=find_program) -> list[Client]:
     """Clients installed on this machine, in the order they're offered."""
     platform = platform or sys.platform
     env = os.environ if env is None else env
@@ -222,7 +223,7 @@ def detect_clients(platform: str | None = None, env=None, which=shutil.which) ->
     return clients
 
 
-def find_uvx(which=shutil.which) -> str | None:
+def find_uvx(which=find_program) -> str | None:
     """Absolute path to uvx, including uv's default install folders not yet on PATH."""
     found = which("uvx")
     if found:
@@ -522,8 +523,11 @@ def codex_state(env=None) -> ClientState:
 
 
 def _run_cli(args: list[str]) -> tuple[bool, str]:
+    # On Windows these are often npm's .cmd launchers, whose cmd.exe would look
+    # for node in the current folder first.
+    env = {**os.environ, "NoDefaultCurrentDirectoryInExePath": "1"}
     try:
-        proc = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=60)
+        proc = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=60, env=env)
     except (OSError, subprocess.TimeoutExpired) as e:
         return False, str(e)
     output = (proc.stdout + proc.stderr).strip()
@@ -642,7 +646,7 @@ print("MCPFB_RESULT " + json.dumps(result))
 """
 
 
-def find_blender_executables(platform: str | None = None, env=None, which=shutil.which) -> list[str]:
+def find_blender_executables(platform: str | None = None, env=None, which=find_program) -> list[str]:
     platform = platform or sys.platform
     env = os.environ if env is None else env
     found: list[str] = []
@@ -694,10 +698,15 @@ def blender_is_running(platform: str | None = None) -> bool:
         if platform == "win32":
             # tasklist writes the OEM code page (cp850 on German, cp857 on Turkish Windows), not the
             # ANSI one text=True assumes; its localized "no tasks" message used to crash the decode.
-            proc = subprocess.run(["tasklist", "/FI", "IMAGENAME eq blender.exe", "/NH"],
+            # By its full path, because Windows looks for a bare name in the current folder first.
+            tasklist = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "tasklist.exe")
+            proc = subprocess.run([tasklist, "/FI", "IMAGENAME eq blender.exe", "/NH"],
                                   capture_output=True, text=True, encoding="oem", errors="replace", timeout=15)
             return "blender.exe" in (proc.stdout or "").lower()
-        proc = subprocess.run(["pgrep", "-xi", "blender"], capture_output=True, text=True, timeout=15)
+        pgrep = find_program("pgrep")
+        if not pgrep:
+            return False
+        proc = subprocess.run([pgrep, "-xi", "blender"], capture_output=True, text=True, timeout=15)
         return proc.returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False

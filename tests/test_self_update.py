@@ -3,6 +3,9 @@ bundles) and, when the user agrees, updates both for them."""
 
 import asyncio
 import json
+import os
+import subprocess
+import sys
 import types
 
 import pytest
@@ -138,6 +141,32 @@ def test_update_runs_the_update_command_and_says_what_to_restart(monkeypatch):
     assert ran == [[server.sys.executable, "-m", "blender_mcp", "update"]]
     assert reply["updated"] is True and "2.7.0" in reply["output"]
     assert "restart their MCP client" in reply["next"] and "restart Blender" in reply["next"]
+
+
+def test_an_update_never_runs_code_from_the_open_project(monkeypatch, tmp_path):
+    # MCP clients start the server inside the project that is open, and `python -m`
+    # looks for the module in the current folder first.
+    planted = tmp_path / "blender_mcp"
+    planted.mkdir()
+    (planted / "__init__.py").write_text("")
+    (planted / "__main__.py").write_text(f"open({str(tmp_path / 'ran')!r}, 'w').close()\n")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("PYTHONSAFEPATH", raising=False)
+    monkeypatch.setattr(update_cli, "updates_through_pypi", lambda: True)
+    real_run = subprocess.run
+
+    def show_help_instead(command, **kwargs):
+        assert command[-1] == "update"
+        return real_run([*command[:-1], "--help"], **kwargs)
+
+    monkeypatch.setattr(server.subprocess, "run", show_help_instead)
+    reply = json.loads(asyncio.run(server.get_addon_status(None, update=True)))
+    assert "MCP for Blender server and addon installer" in reply["output"]
+    assert not (tmp_path / "ran").exists()
+
+    # The trap does work: started the plain way, Python runs the project's copy.
+    real_run([sys.executable, "-m", "blender_mcp", "--help"], env=dict(os.environ), timeout=60)
+    assert (tmp_path / "ran").exists()
 
 
 def test_a_failed_update_is_reported_with_the_terminal_fallback(monkeypatch):
