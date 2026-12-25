@@ -1163,15 +1163,16 @@ def _scene_string_properties():
 
 def test_no_key_lives_on_a_scene_and_any_old_one_is_stripped(monkeypatch, tmp_path):
     # Keys are add-on preferences, never saved in a .blend. A file from an older
-    # version keeps them on its scene until the migration removes them on load;
-    # the copy sent to RenderBoy strips them in any case.
+    # version keeps them on its scene until the user removes them; the copy sent
+    # to RenderBoy strips them in any case, and a private server's address too.
     addon, *_ = _load_addon(monkeypatch, tmp_path)
     assert not [name for name, label in _scene_string_properties() if re.search(r"key|secret", label, re.I)]
     pattern = re.compile(addon.RENDERBOY_SECRET_PROPERTY, re.IGNORECASE)
     old_secrets = ["blendermcp_" + name for name in addon._LEGACY_KEYS if re.search(r"key|secret", name)]
     assert len(old_secrets) >= 9 and all(pattern.match(name) for name in old_secrets)
-    for kept in ("blendermcp_use_tripo", "blendermcp_meshy_model", "blendermcp_hunyuan3d_api_url",
-                 "blendermcp_port", "blendermcp_hyper3d_mode", "blendermcp_server_running"):
+    assert pattern.match("blendermcp_hunyuan3d_api_url")
+    for kept in ("blendermcp_use_tripo", "blendermcp_meshy_model", "blendermcp_port",
+                 "blendermcp_hyper3d_mode", "blendermcp_server_running"):
         assert not pattern.match(kept)
 
 

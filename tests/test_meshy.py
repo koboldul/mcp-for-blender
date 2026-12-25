@@ -31,7 +31,7 @@ def _install_bpy_stubs(monkeypatch, prefs):
 
     props = types.ModuleType("bpy.props")
     for name in ("BoolProperty", "EnumProperty", "FloatProperty", "IntProperty", "StringProperty"):
-        setattr(props, name, lambda **_kwargs: None)
+        setattr(props, name, lambda **options: options)
     bpy.props = props
 
     handlers = types.ModuleType("bpy.app.handlers")

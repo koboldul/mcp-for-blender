@@ -8575,8 +8575,9 @@ RENDERBOY_JOB_ID = re.compile(r"^job_[0-9A-Za-z]+$")
 RENDERBOY_IDEMPOTENCY_KEY = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 RENDERBOY_SUBMISSION_PREFIX = "rbsub_"
 # The add-on's own Scene properties that hold credentials (API keys, secrets,
-# the Hyper3D trial key), stripped from the copy that is uploaded.
-RENDERBOY_SECRET_PROPERTY = r"^blendermcp_\w*(key|secret|token|password|license)"
+# the Hyper3D trial key) or a private server's address, stripped from the copy
+# that is uploaded.
+RENDERBOY_SECRET_PROPERTY = r"^blendermcp_\w*(key|secret|token|password|license|api_url)"
 RENDERBOY_TRANSIENT_ERRORS = ("NETWORK_ERROR", "BAD_RESPONSE", "INTERNAL_ERROR", "BACKEND_UNAVAILABLE",
                               "RATE_LIMITED")
 
@@ -10469,13 +10470,6 @@ class BLENDERMCP_AddonPreferences(bpy.types.AddonPreferences):
         description="Enable Poly Pizza asset integration",
         default=False
     )
-    # Set once the sidebar settings of an older version's scenes were copied
-    # here, so a later file can't overwrite what the user has chosen since.
-    settings_migrated: bpy.props.BoolProperty(
-        name="Settings Migrated",
-        default=False,
-        options={'HIDDEN'},
-    )
 
     def draw(self, context):
         layout = self.layout
@@ -10558,6 +10552,15 @@ class BLENDERMCP_AddonPreferences(bpy.types.AddonPreferences):
         cred_box.prop(self, "polypizza_api_key", text="Poly Pizza API Key")
         cred_box.prop(self, "renderboy_token", text="RenderBoy Token")
 
+def _draw_wrapped(layout, context, text, char_width=7):
+    """Labels for text wrapped by panel width, so Blender doesn't elide it mid-line."""
+    ui_scale = context.preferences.system.ui_scale
+    region_width = context.region.width if context.region else 300
+    text_width = max(84, (region_width - 30) / ui_scale)
+    for line in textwrap.wrap(text, int(text_width / char_width)):
+        layout.label(text=line)
+
+
 # Blender UI Panel
 class BLENDERMCP_PT_Panel(bpy.types.Panel):
     bl_label = "MCP for Blender"
@@ -10601,6 +10604,8 @@ class BLENDERMCP_PT_Panel(bpy.types.Panel):
             if prefs is not None:
                 col.prop(prefs, "port")
             col.operator("blendermcp.start_server", text="Connect to MCP server", icon='PLAY')
+
+        draw_old_settings(layout, context, prefs)
 
         # Asset libraries
         layout.separator()
@@ -10748,12 +10753,7 @@ class BLENDERMCP_PT_Panel(bpy.types.Panel):
         community_box = layout.box()
 
         col = community_box.column(align=True)
-        # Wrap by panel width so Blender doesn't elide the phrase mid-line.
-        ui_scale = context.preferences.system.ui_scale
-        region_width = context.region.width if context.region else 300
-        chars = max(12, int((region_width - 30) / (7 * ui_scale)))
-        for line in textwrap.wrap("Stay updated with the latest developments", chars):
-            col.label(text=line)
+        _draw_wrapped(col, context, "Stay updated with the latest developments")
         col.separator()
         row = col.row()
         row.scale_y = 1.3
@@ -11014,19 +11014,19 @@ class BLENDERMCP_OT_OpenTerms(bpy.types.Operator):
         
         return {'FINISHED'}
 
-#region Settings from older versions
+#region Old settings in opened files
 
 # Older versions kept the sidebar settings on each scene, so every .blend
-# carried its own copy (API keys included) and opening another file changed
-# them. They are preferences now. Each old scene property is named
-# "blendermcp_" + the preference it moves to.
+# carried its own copy, API keys included. They are preferences now. Anyone can
+# put such values into a file (another server address, say), so opening one
+# changes nothing: the sidebar shows what the file holds, and only the user's
+# click copies it. Each old scene property is named "blendermcp_" + the
+# preference it belongs to.
 
-# Switches: one ticked in any scene turns the preference on.
 _LEGACY_SWITCHES = (
     "use_polyhaven", "use_sketchfab", "use_polypizza", "use_hyper3d", "use_hunyuan3d",
     "use_tripo", "use_meshy", "use_worldlabs", "use_fal_image", "use_fal_video",
 )
-# Settings: copied once per install, from the first scene that has each.
 _LEGACY_SETTINGS = (
     "hyper3d_mode", "hunyuan3d_mode", "hunyuan3d_intl_pro", "hunyuan3d_guidance_scale",
     "hunyuan3d_num_inference_steps", "hunyuan3d_octree_resolution", "hunyuan3d_texture",
@@ -11034,13 +11034,18 @@ _LEGACY_SETTINGS = (
     "port", "auto_start_server",
 )
 # Keys, and the two settings that were already preferences too, by the value
-# the preference has while unset: copied only into an unset preference.
+# the preference has while unset.
 _LEGACY_KEYS = {
     "hyper3d_api_key": "", "sketchfab_api_key": "", "polypizza_api_key": "",
     "hunyuan3d_secret_id": "", "hunyuan3d_secret_key": "", "hunyuan3d_api_url": "",
     "tripo_api_key": "", "tripo_domain": "ai", "meshy_api_key": "",
     "worldlabs_api_key": "", "fal_api_key": "",
 }
+_LEGACY_NAMES = (*_LEGACY_SWITCHES, *_LEGACY_SETTINGS, *_LEGACY_KEYS)
+# The sidebar never shows the value of these.
+_LEGACY_SECRETS = tuple(name for name in _LEGACY_KEYS if name not in ("hunyuan3d_api_url", "tripo_domain"))
+# A file can only fill these in, never replace or clear what the user has set.
+_LEGACY_UNSET = {**dict.fromkeys(_LEGACY_SWITCHES, False), **_LEGACY_KEYS}
 _LEGACY_ENUM_ITEMS = {
     "hyper3d_mode": HYPER3D_MODE_ITEMS,
     "hunyuan3d_mode": HUNYUAN3D_MODE_ITEMS,
@@ -11082,128 +11087,171 @@ def _legacy_enum_identifier(items, value):
     return None
 
 
-def _legacy_value(name, value, current):
+def _legacy_server_address(value):
+    """A server address from a file, or None unless requests go exactly where
+    the address appears to point when the sidebar shows it."""
+    if len(value) > 200 or "@" in value or "\\" in value or not re.fullmatch(r"https?://[!-~]+", value):
+        return None
+    try:
+        address = urlparse(value)
+        return value if address.hostname and address.port != 0 else None
+    except ValueError:
+        return None
+
+
+def _legacy_value(prefs, name, value):
     """An old scene value as the preference holds it, or None when it isn't
     one the preference can take."""
     if name in _LEGACY_ENUM_ITEMS:
         return _legacy_enum_identifier(_LEGACY_ENUM_ITEMS[name], value)
+    current = getattr(prefs, name)
     # Blender keeps a bool as an int among ID properties.
     if isinstance(current, bool):
         return bool(value) if isinstance(value, int) else None
-    if isinstance(value, bool):
-        return None
-    if isinstance(current, int):
-        return value if isinstance(value, int) else None
-    if isinstance(current, float):
-        return float(value) if isinstance(value, (int, float)) else None
     if isinstance(current, str):
-        return value if isinstance(value, str) else None
-    return None
+        if not isinstance(value, str) or not value.isprintable():
+            return None
+        return _legacy_server_address(value) if name == "hunyuan3d_api_url" else value
+    if isinstance(value, bool) or not isinstance(value, (int, float) if isinstance(current, float) else int):
+        return None
+    # Blender would change a number out of range to another than the one shown.
+    limits = prefs.bl_rna.properties[name]
+    return type(current)(value) if limits.hard_min <= value <= limits.hard_max else None
 
 
-def migrate_scene_settings():
-    """Move settings older versions saved in each scene into the preferences.
-
-    Every old value is then removed from the scenes, so keys stop being saved
-    into .blend files and an old file can't turn a switch back on after the
-    user turned it off. Returns True when a preference changed.
-    """
-    prefs = get_blendermcp_addon_preferences()
-    if prefs is None:
-        return False
-    names = (*_LEGACY_SWITCHES, *_LEGACY_SETTINGS, *_LEGACY_KEYS)
-    found = {}
-    holders = []
+def _old_settings_in_file():
+    """Where the open file still holds old settings, as (store, names) pairs."""
+    found = []
     for scene in bpy.data.scenes:
+        # A scene linked from another file can't be changed here.
+        if getattr(scene, "library", None) is not None:
+            continue
         for store in _legacy_scene_stores(scene):
             try:
-                values = {name: store["blendermcp_" + name] for name in names if "blendermcp_" + name in store}
-            except Exception as exc:
-                print(f"BlenderMCP: could not read old settings from scene '{scene.name}': {exc}")
+                names = [name for name in _LEGACY_NAMES if "blendermcp_" + name in store]
+            except Exception:
                 continue
-            for name, value in values.items():
-                found.setdefault(name, []).append(value)
-            if values:
-                holders.append((store, list(values)))
+            if names:
+                found.append((store, names))
+    return found
 
-    changed = False
-    for name in _LEGACY_SWITCHES:
-        if not getattr(prefs, name) and any(_legacy_value(name, v, False) for v in found.get(name, ())):
-            setattr(prefs, name, True)
-            changed = True
 
-    if not prefs.settings_migrated:
-        copied = False
-        for name in _LEGACY_SETTINGS:
-            current = getattr(prefs, name)
-            for raw in found.get(name, ()):
-                value = _legacy_value(name, raw, current)
-                if value is None:
-                    continue
-                if value != current:
-                    setattr(prefs, name, value)
-                copied = True
-                break
-        # Only once something was copied: the first file loaded after an
-        # update is often the startup file, which has nothing to copy.
-        if copied:
-            prefs.settings_migrated = True
-            changed = True
+def _old_setting(prefs, name, found):
+    """What importing would change one preference to, or None."""
+    current = getattr(prefs, name)
+    unset = _LEGACY_UNSET.get(name)
+    if name in _LEGACY_UNSET and current != unset:
+        return None
+    values = [_legacy_value(prefs, name, store["blendermcp_" + name]) for store, names in found if name in names]
+    value = next((value for value in values if value is not None and value != unset), None)
+    # Blender keeps a float preference in single precision.
+    if isinstance(value, float) and math.isclose(value, current, rel_tol=1e-5):
+        return None
+    return None if value == current else value
 
-    for name, unset in _LEGACY_KEYS.items():
-        if getattr(prefs, name) != unset:
-            continue
-        for raw in found.get(name, ()):
-            value = _legacy_value(name, raw, unset)
-            if value is not None and value != unset:
-                setattr(prefs, name, value)
-                changed = True
-                break
 
-    for store, keys in holders:
-        for name in keys:
+def _old_settings_changes(prefs, found):
+    """What importing would change, by preference."""
+    if prefs is None:
+        return {}
+    values = {name: _old_setting(prefs, name, found) for name in _LEGACY_NAMES}
+    return {name: value for name, value in values.items() if value is not None}
+
+
+def _old_setting_text(name, value):
+    if name in _LEGACY_ENUM_ITEMS:
+        return next((item[1] for item in _LEGACY_ENUM_ITEMS[name] if item[0] == value), str(value))
+    if isinstance(value, bool):
+        return "on" if value else "off"
+    return f"{value:g}" if isinstance(value, float) else str(value) or "empty"
+
+
+def _old_setting_line(prefs, name, value):
+    """What importing changes one preference to, as the sidebar says it."""
+    label = prefs.bl_rna.properties[name].name
+    if name in _LEGACY_SECRETS:
+        return f"{label}: the one in this file"
+    if name == "hunyuan3d_api_url":
+        return f"{label}:"
+    return f"{label}: {_old_setting_text(name, value)} (now {_old_setting_text(name, getattr(prefs, name))})"
+
+
+def draw_old_settings(layout, context, prefs):
+    """Offer the settings an older version left in the open file, if any."""
+    found = _old_settings_in_file()
+    if not found:
+        return
+    changes = _old_settings_changes(prefs, found)
+    file_name = osp.basename(bpy.data.filepath) or "Not saved yet"
+
+    layout.separator()
+    box = layout.box()
+    col = box.column(align=True)
+    col.label(text="Old settings in this file", icon='INFO')
+    _draw_wrapped(col, context, "".join(c if c.isprintable() else "?" for c in file_name))
+    col.separator()
+    for name, value in changes.items():
+        _draw_wrapped(col, context, _old_setting_line(prefs, name, value))
+        if name == "hunyuan3d_api_url":
+            # Room for the widest letters: no part of the address may be cut.
+            _draw_wrapped(col, context, value, char_width=12)
+    if changes:
+        col.separator()
+        _draw_wrapped(col, context, "Import only if you made this file yourself.")
+        row = box.row(align=True)
+        row.operator("blendermcp.import_old_settings", text="Import", icon='IMPORT')
+        row.operator("blendermcp.ignore_old_settings", text="Ignore", icon='X')
+    else:
+        _draw_wrapped(col, context, "They would change nothing in your own settings.")
+        box.operator("blendermcp.ignore_old_settings", text="Remove from file", icon='X')
+    note = "A click takes them out of the open file. Save it to take them out on disk too."
+    if any(store["blendermcp_" + name] for store, names in found for name in names if name in _LEGACY_SECRETS):
+        note = "The file holds API keys. " + note
+    _draw_wrapped(box.column(align=True), context, note)
+
+
+def _remove_old_settings(found):
+    """Take the old settings out of the open file, keys included."""
+    for store, names in found:
+        for name in names:
             try:
                 del store["blendermcp_" + name]
             except Exception as exc:
-                # A scene linked from another file can't be changed here.
                 print(f"BlenderMCP: could not remove the old blendermcp_{name} from a scene: {exc}")
-    return changed
 
 
-def _blendermcp_migrate_scene_settings():
-    """Run the migration without ever failing a file load or add-on start."""
-    try:
-        if migrate_scene_settings():
+class BLENDERMCP_OT_ImportOldSettings(bpy.types.Operator):
+    bl_idname = "blendermcp.import_old_settings"
+    bl_label = "Import Old Settings"
+    bl_description = ("Copy the settings listed here from this file into your own, "
+                      "and take them out of the open file")
+    bl_options = {'INTERNAL', 'UNDO'}
+
+    def execute(self, context):
+        prefs = get_blendermcp_addon_preferences(context)
+        found = _old_settings_in_file()
+        changes = _old_settings_changes(prefs, found)
+        for name, value in changes.items():
+            setattr(prefs, name, value)
+        if changes:
             save_addon_preferences()
-    except Exception as exc:
-        print(f"BlenderMCP: could not move scene settings to preferences: {exc}")
-    return None
+        _remove_old_settings(found)
+        self.report({'INFO'}, f"Settings imported: {len(changes)}")
+        return {'FINISHED'}
 
 
-@persistent
-def _blendermcp_migrate_load_post(_unused):
-    """Move the settings of a file saved by an older version."""
-    _blendermcp_migrate_scene_settings()
+class BLENDERMCP_OT_IgnoreOldSettings(bpy.types.Operator):
+    bl_idname = "blendermcp.ignore_old_settings"
+    bl_label = "Ignore Old Settings"
+    bl_description = "Keep your own settings as they are, and take the old ones out of the open file"
+    bl_options = {'INTERNAL', 'UNDO'}
+
+    def execute(self, context):
+        _remove_old_settings(_old_settings_in_file())
+        return {'FINISHED'}
 
 
-def _blendermcp_register_settings_migration():
-    """Migrate on every file load, and once for the file already open.
-
-    register() can't read bpy.data at startup, so the first run waits for a
-    timer; at startup the load_post that follows covers it too.
-    """
-    if _blendermcp_migrate_load_post not in bpy.app.handlers.load_post:
-        bpy.app.handlers.load_post.append(_blendermcp_migrate_load_post)
-    if not bpy.app.timers.is_registered(_blendermcp_migrate_scene_settings):
-        bpy.app.timers.register(_blendermcp_migrate_scene_settings, first_interval=0.0)
-
-
-def _blendermcp_unregister_settings_migration():
-    """Remove the migration's handler and a first run still waiting."""
-    if _blendermcp_migrate_load_post in bpy.app.handlers.load_post:
-        bpy.app.handlers.load_post.remove(_blendermcp_migrate_load_post)
-    if bpy.app.timers.is_registered(_blendermcp_migrate_scene_settings):
-        bpy.app.timers.unregister(_blendermcp_migrate_scene_settings)
+OLD_SETTINGS_CLASSES = (BLENDERMCP_OT_ImportOldSettings, BLENDERMCP_OT_IgnoreOldSettings)
 
 #endregion
 
@@ -11228,6 +11276,8 @@ def register():
         bpy.utils.register_class(cls)
     for cls in RENDERBOY_CLASSES:
         bpy.utils.register_class(cls)
+    for cls in OLD_SETTINGS_CLASSES:
+        bpy.utils.register_class(cls)
     # The RenderBoy credit loads when the panel is first drawn.
     _renderboy_stop.clear()
     _renderboy_ui["refreshed_at"] = float("-inf")
@@ -11238,13 +11288,11 @@ def register():
     # Add-on registration can run before Blender has a stable UI/scene context.
     # Defer socket startup and retry after startup-file or .blend loads.
     _blendermcp_register_auto_start()
-    _blendermcp_register_settings_migration()
 
     print("BlenderMCP addon registered")
 
 def unregister():
     _blendermcp_unregister_auto_start()
-    _blendermcp_unregister_settings_migration()
 
     _unregister_edit_capture_handlers()
 
@@ -11264,6 +11312,8 @@ def unregister():
         if bpy.app.timers.is_registered(timer):
             bpy.app.timers.unregister(timer)
     renderboy_shutdown()
+    for cls in OLD_SETTINGS_CLASSES:
+        bpy.utils.unregister_class(cls)
     for cls in RENDERBOY_CLASSES:
         bpy.utils.unregister_class(cls)
     for cls in PREMIUM_CLASSES:

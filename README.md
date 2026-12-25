@@ -899,6 +899,16 @@ You can store these values there so they survive Blender restarts:
 - fal.ai API Key (images and video)
 - RenderBoy token (set for you by **Connect RenderBoy**)
 
+Older versions kept these settings inside the `.blend` file. Opening such a file changes nothing: the sidebar shows
+what it holds and lets you choose.
+
+- **Import** copies the listed settings into your preferences. Use it only for files you made yourself: a file from
+  someone else could point the add-on at their server.
+- **Ignore** leaves your preferences alone.
+
+Both take the old settings, API keys included, out of the open file. Save it to take them out on disk too. Blender's
+backup copy (`.blend1`) keeps them until you save again or delete it.
+
 For headless setups or CI, credentials can also be injected by environment variables:
 
 | Variable |
