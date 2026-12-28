@@ -250,7 +250,7 @@ def test_tripo_image_url_skips_upload(monkeypatch, domain):
 @pytest.mark.parametrize("name, payload, mime", [
     ("ref.jpg", b"\xff\xd8\xff", "image/jpeg"),
     ("ref.jpeg", b"\xff\xd8\xff", "image/jpeg"),
-    ("ref.png", b"\x89PNG\r\n", "image/png"),
+    ("ref.png", b"\x89PNG\r\n\x1a\n", "image/png"),
 ])
 @pytest.mark.parametrize("domain", ["ai", "com"])
 def test_tripo_local_image_uploads_then_submits(monkeypatch, tmp_path, name, payload, mime, domain):

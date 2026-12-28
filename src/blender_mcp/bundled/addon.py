@@ -6154,13 +6154,16 @@ class BlenderMCPServer:
         if os.path.getsize(path) > TRIPO_IMAGE_MAX_BYTES:
             return None, {"error": "Tripo accepts images up to 20 MB"}
         try:
-            with open(path, "rb") as handle:
-                response = requests.post(
-                    f"{tripo_endpoints()['api']}/files",
-                    headers=headers,
-                    files={"file": (os.path.basename(path), handle, mime)},
-                    timeout=TRIPO_TIMEOUT,
-                )
+            image = _read_image_file(path)
+        except (OSError, ValueError) as e:
+            return None, {"error": str(e)}
+        try:
+            response = requests.post(
+                f"{tripo_endpoints()['api']}/files",
+                headers=headers,
+                files={"file": (os.path.basename(path), image, mime)},
+                timeout=TRIPO_TIMEOUT,
+            )
         except Exception:
             return None, {"error": "Tripo request failed. Check the internet connection and try again"}
         data, error = self._tripo_parse(response)
@@ -6378,8 +6381,10 @@ class BlenderMCPServer:
             return None, {"error": "Meshy accepts JPG, PNG or WebP images"}
         if os.path.getsize(image) > MESHY_IMAGE_MAX_BYTES:
             return None, {"error": "Meshy accepts images up to 20 MB"}
-        with open(image, "rb") as handle:
-            encoded = base64.b64encode(handle.read()).decode("ascii")
+        try:
+            encoded = base64.b64encode(_read_image_file(image)).decode("ascii")
+        except (OSError, ValueError) as e:
+            return None, {"error": str(e)}
         return f"data:{mime};base64,{encoded}", None
 
     def create_meshy_job(self, text_prompt=None, image=None, pose_mode=None):

@@ -9,6 +9,7 @@ import pytest
 from conftest import ROOT_ADDON as ADDON, addon_preferences
 
 KEY = "msy-super-secret-meshy"
+WEBP = b"RIFF\x10\0\0\0WEBPVP8 " + b"\0" * 8
 
 
 def _install_bpy_stubs(monkeypatch, prefs):
@@ -378,7 +379,7 @@ def test_meshy_saved_model_numbers_stay_put(monkeypatch):
 
 def test_meshy_local_image_becomes_a_data_uri(monkeypatch, tmp_path):
     image = tmp_path / "ref.webp"
-    image.write_bytes(b"RIFF-webp")
+    image.write_bytes(WEBP)
     addon, _bpy, _prefs = _ready(monkeypatch)
     posts = _capture_posts(addon, {"id": "img_2"})
     server = addon.BlenderMCPServer()
@@ -387,7 +388,7 @@ def test_meshy_local_image_becomes_a_data_uri(monkeypatch, tmp_path):
 
     assert result["task_id"] == "img_2"
     assert len(posts) == 1
-    expected = "data:image/webp;base64," + base64.b64encode(b"RIFF-webp").decode("ascii")
+    expected = "data:image/webp;base64," + base64.b64encode(WEBP).decode("ascii")
     assert posts[0]["json"]["image_url"] == expected
 
 

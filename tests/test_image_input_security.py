@@ -105,6 +105,19 @@ def test_hunyuan_local_refuses_a_file_that_is_not_an_image(monkeypatch, tmp_path
     assert posts == []
 
 
+@pytest.mark.parametrize("service", ["tripo", "meshy"])
+def test_a_file_that_only_has_the_name_of_an_image_is_not_sent(monkeypatch, tmp_path, service):
+    addon, _bpy, _prefs = _load_addon(monkeypatch, tripo_api_key="key", meshy_api_key="key")
+    secret = tmp_path / "keys.png"
+    secret.write_bytes(SECRET)
+    posts = _posts(addon)
+
+    result = getattr(addon.BlenderMCPServer(), f"create_{service}_job")(image=str(secret))
+
+    assert "Not a PNG, JPEG or WebP" in result["error"]
+    assert posts == []
+
+
 def test_premium_refuses_a_file_that_is_not_an_image(monkeypatch, tmp_path):
     addon, _bpy, _scene = _load_addon(monkeypatch)
     secret = tmp_path / "config.png"
