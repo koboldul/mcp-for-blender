@@ -238,6 +238,8 @@ Already have uv? Run `uvx --from git+https://github.com/koboldul/mcp-for-blender
 - **uv** package manager
 - **[git](https://git-scm.com/downloads)**, which uv uses to download this copy
 
+Macs with an Intel processor aren't supported. One package that this copy needs, `cryptography`, no longer comes ready-made for them. uv would have to build it, with tools in versions that nobody tested here.
+
 <details>
 <summary><b>Installing uv, per platform</b></summary>
 
@@ -668,7 +670,7 @@ Then open the **MCP for Blender** tab in Blender's sidebar (press `N` in the 3D 
 
 > For newcomers, go straight to [Quickstart](#quickstart). For existing users, see below.
 
-This copy never updates itself, and it never downloads the original project's releases, because they don't have these fixes. `setup` saves the exact version it ran from in your AI apps' settings, so they keep starting that one.
+This copy never updates itself, and it never downloads the original project's releases, because they don't have these fixes. `setup` saves the exact version it ran from in your AI apps' settings, so they keep starting that one. The packages it needs come from PyPI, also in exactly the versions it was tested with.
 
 **1.** To get this copy's newest version, run `setup` again:
 
