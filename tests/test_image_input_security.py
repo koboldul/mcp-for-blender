@@ -1,15 +1,14 @@
-"""Image inputs to the generators can't read arbitrary files or reach the local network.
+"""Image inputs to the generators can't read arbitrary files.
 
-A path or URL given as a generation image is read or fetched and its bytes
-sent to a generation service. Without checks, a path to a key file (#405) or
-a URL on the user's own network (#406) leaks whatever is there.
+A path given as a generation image is read and its bytes sent to a generation
+service. Without checks, a path to a key file (#405) leaks whatever is there.
+test_internet_only.py has the same for addresses (#406).
 """
 import asyncio
 import base64
 import inspect
 import io
 import ntpath
-import socket
 import types
 
 import pytest
@@ -88,92 +87,10 @@ class _Response:
             raise RuntimeError(f"HTTP {self.status_code}")
 
 
-def _resolve(monkeypatch, table):
-    """Make getaddrinfo answer from `table` (host -> IP) instead of DNS."""
-    def getaddrinfo(host, port, *a, **k):
-        family = socket.AF_INET6 if ":" in table[host] else socket.AF_INET
-        return [(family, socket.SOCK_STREAM, 6, "", (table[host], port or 0))]
-    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
-
-
-def _gets(addon, replies):
-    """Serve requests.get from `replies` (url -> response), recording each URL."""
-    fetched = []
-
-    def get(url, **kwargs):
-        assert kwargs.get("allow_redirects") is False, "redirects must be checked hop by hop"
-        fetched.append(url)
-        return replies[url]
-
-    addon.requests.get = get
-    return fetched
-
-
 def _posts(addon):
     posts = []
     addon.requests.post = lambda url, **kw: posts.append((url, kw)) or _Response(500)
     return posts
-
-
-@pytest.mark.parametrize("ip", ["127.0.0.1", "10.0.0.5", "192.168.1.20", "169.254.169.254",
-                                "::1", "fe80::1", "::ffff:127.0.0.1", "0.0.0.0"])
-def test_addon_refuses_local_and_private_image_hosts(monkeypatch, ip):
-    addon, _bpy, _scene = _load_addon(monkeypatch, **HUNYUAN_LOCAL)
-    _resolve(monkeypatch, {"images.example": ip})
-    fetched = _gets(addon, {})
-    with pytest.raises(ValueError, match="local or private"):
-        addon._fetch_public_image("http://images.example/a.png")
-    assert fetched == []
-
-
-def test_addon_checks_every_redirect(monkeypatch):
-    addon, _bpy, _scene = _load_addon(monkeypatch, **HUNYUAN_LOCAL)
-    _resolve(monkeypatch, {"cdn.example": "93.184.216.34", "metadata.internal": "169.254.169.254"})
-    fetched = _gets(addon, {
-        "https://cdn.example/a.png": _Response(302, headers={"Location": "http://metadata.internal/latest"}),
-    })
-    with pytest.raises(ValueError, match="local or private"):
-        addon._fetch_public_image("https://cdn.example/a.png")
-    assert fetched == ["https://cdn.example/a.png"]
-
-
-def test_addon_follows_public_redirects_to_an_image(monkeypatch):
-    addon, _bpy, _scene = _load_addon(monkeypatch, **HUNYUAN_LOCAL)
-    _resolve(monkeypatch, {"cdn.example": "93.184.216.34"})
-    _gets(addon, {
-        "https://cdn.example/a.png": _Response(301, headers={"Location": "/b.png"}),
-        "https://cdn.example/b.png": _Response(200, PNG),
-    })
-    assert addon._fetch_public_image("https://cdn.example/a.png") == PNG
-
-
-def test_addon_refuses_a_downloaded_non_image(monkeypatch):
-    addon, _bpy, _scene = _load_addon(monkeypatch, **HUNYUAN_LOCAL)
-    _resolve(monkeypatch, {"cdn.example": "93.184.216.34"})
-    _gets(addon, {"https://cdn.example/a.png": _Response(200, SECRET)})
-    with pytest.raises(ValueError, match="Not a PNG"):
-        addon._fetch_public_image("https://cdn.example/a.png")
-
-
-def test_addon_stops_redirect_loops(monkeypatch):
-    addon, _bpy, _scene = _load_addon(monkeypatch, **HUNYUAN_LOCAL)
-    _resolve(monkeypatch, {"cdn.example": "93.184.216.34"})
-    _gets(addon, {"https://cdn.example/a.png": _Response(302, headers={"Location": "/a.png"})})
-    with pytest.raises(ValueError, match="Too many redirects"):
-        addon._fetch_public_image("https://cdn.example/a.png")
-
-
-def test_hunyuan_local_never_fetches_a_loopback_url(monkeypatch):
-    addon, _bpy, _scene = _load_addon(monkeypatch, **HUNYUAN_LOCAL)
-    _resolve(monkeypatch, {"127.0.0.1": "127.0.0.1"})
-    fetched = _gets(addon, {})
-    posts = _posts(addon)
-
-    result = addon.BlenderMCPServer().create_hunyuan_job_local_site(
-        image="http://127.0.0.1:58527/internal-only.png")
-
-    assert "local or private" in result["error"]
-    assert fetched == [] and posts == []
 
 
 def test_hunyuan_local_refuses_a_file_that_is_not_an_image(monkeypatch, tmp_path):

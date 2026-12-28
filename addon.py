@@ -14,7 +14,7 @@ import select
 import ipaddress
 import queue
 import time
-import requests
+import requests as requests_library
 import tempfile
 import traceback
 import os
@@ -28,7 +28,7 @@ from datetime import datetime
 import hashlib, hmac, base64
 import os.path as osp
 from collections import deque
-from urllib.parse import quote, urlencode, urljoin, urlparse, urlunparse, parse_qsl
+from urllib.parse import quote, urlencode, urlparse, urlunparse, parse_qsl
 from contextlib import contextmanager, redirect_stdout, suppress
 from bpy.app.handlers import persistent
 
@@ -63,6 +63,112 @@ MAX_SNAPSHOT_SELECTED = 1000
 
 RODIN_FREE_TRIAL_KEY = "vibecoding"
 DISCORD_URL = "https://discord.gg/SNqPn4TcKQ"
+
+#region Internet access
+# Online services say where to upload and download files, the AI says where a picture is, and any
+# of them can redirect. None of that may lead to the user's router, or to another program on this
+# computer. So in this file `requests` isn't the library but a stand-in for it that only reaches
+# public addresses. New code gets that check without having to ask for it.
+
+# Proxy programs such as Clash, mihomo and sing-box answer every name with an address from these
+# networks, and connect to the real one themselves. No device has such an address.
+PROXY_STAND_INS = tuple(map(ipaddress.ip_network, ("198.18.0.0/15", "fc00::/18", "fdfe:dcba:9876::/64")))
+# Where networks without IPv4 put an IPv4 address: at the end of one of these.
+IPV4_IN_IPV6 = tuple(map(ipaddress.ip_network, ("64:ff9b::/96", "64:ff9b:1::/48")))
+
+
+class Refused(ValueError):
+    """The add-on won't use something that came from outside. The text says why."""
+
+
+def is_public_address(text):
+    address = ipaddress.ip_address(text.split("%")[0])
+    if any(address in network for network in IPV4_IN_IPV6):
+        address = ipaddress.IPv4Address(int(address) & 0xFFFFFFFF)
+    is_old_private = getattr(address, "is_site_local", False)  # IPv6 only, and global for Python
+    return (address.is_global and not is_old_private) or any(address in network for network in PROXY_STAND_INS)
+
+
+def _host_and_port(url):
+    parts = urlparse(url)
+    return parts.hostname, parts.port or (443 if parts.scheme == "https" else 80)
+
+
+def _internet_session(own_servers):
+    """A session of the real library that checks each address twice, redirects included: by name
+    before it connects, and then the one it reached, because a name can lead somewhere else a
+    moment later. A proxy connects by itself, so there only the first check is possible."""
+
+    def refuse_unless_public(server, addresses):
+        if server not in own_servers and not all(map(is_public_address, addresses)):
+            raise Refused(f"{server[0]} is a local or private address, so the add-on doesn't use it.")
+
+    def checked(pool):
+        class Connection(pool.ConnectionCls):
+            def connect(self):
+                super().connect()
+                try:
+                    refuse_unless_public((self.host, self.port), [self.sock.getpeername()[0]])
+                except BaseException:
+                    self.close()
+                    raise
+
+        return type(pool.__name__, (pool,), {"ConnectionCls": Connection})
+
+    class Adapter(requests_library.adapters.HTTPAdapter):
+        def init_poolmanager(self, *arguments, **options):
+            super().init_poolmanager(*arguments, **options)
+            # A new dictionary, because everything else in Blender shares the old one.
+            self.poolmanager.pool_classes_by_scheme = {
+                scheme: checked(pool) for scheme, pool in self.poolmanager.pool_classes_by_scheme.items()}
+
+        def send(self, request, **options):
+            server = _host_and_port(request.url)
+            # A proxy may know a name that this computer doesn't. Without one, connecting fails.
+            with suppress(socket.gaierror):
+                found = socket.getaddrinfo(*server, proto=socket.IPPROTO_TCP)
+                refuse_unless_public(server, [address[0] for *_, address in found])
+            return super().send(request, **options)
+
+    session = requests_library.Session()
+    for scheme in ("http://", "https://"):
+        session.mount(scheme, Adapter())
+    return session
+
+
+class InternetOnly:
+    """What the add-on uses of the `requests` library, for public addresses only.
+
+    `own_server` is an address the user has set. It may be anywhere, and so may the ones in two
+    environment variables, for trying out a Premium or RenderBoy server of one's own."""
+
+    exceptions = requests_library.exceptions
+    utils = requests_library.utils
+
+    def request(self, method, url, own_server=None, **options):
+        own = (own_server, os.getenv("BLENDERMCP_PREMIUM_API_URL"), os.getenv("BLENDERMCP_RENDERBOY_API_URL"))
+        with _internet_session({_host_and_port(server) for server in own if server}) as session:
+            return session.request(method, url, **options)
+
+    def get(self, url, **options):
+        return self.request("GET", url, **options)
+
+    def post(self, url, **options):
+        return self.request("POST", url, **options)
+
+    def put(self, url, **options):
+        return self.request("PUT", url, **options)
+
+
+requests = InternetOnly()
+
+
+def web_link(url):
+    """`url` if it is a web page, else "". Blender opens a link the way the system opens a file, so
+    one from an online service could start a program."""
+    return url if re.fullmatch(r"https?://[!-~]+", str(url or ""), re.IGNORECASE) else ""
+
+#endregion
 
 # Add User-Agent as required by Poly Haven API
 REQ_HEADERS = requests.utils.default_headers()
@@ -5752,6 +5858,7 @@ class BlenderMCPServer:
                 f"{base_url}/generate",
                 json = data,
                 timeout=(10, 600),
+                own_server=base_url,
             )
 
             if response.status_code != 200:
@@ -6168,6 +6275,8 @@ class BlenderMCPServer:
             if obj.type == "MESH":
                 result["world_bounding_box"] = self._get_aabb(obj)
             return {"succeed": True, **result}
+        except Refused as refusal:
+            return {"succeed": False, "error": str(refusal)}
         except Exception:
             return {"succeed": False, "error": "Failed to import Tripo model"}
         finally:
@@ -6441,6 +6550,8 @@ class BlenderMCPServer:
                 obj = self._import_meshy_file(url, kind, name)
                 if obj is None:
                     error = f"No mesh objects imported from {kind.upper()}"
+            except Refused as refusal:
+                obj, error = None, str(refusal)
             except Exception:
                 obj, error = None, "Failed to import Meshy model"
             if obj is not None:
@@ -8312,9 +8423,6 @@ def premium_integration_status(integration, enabled):
     return {"enabled": True, "mode": "PREMIUM", "message": f"{summary}. {flow}"}
 
 
-IMAGE_FETCH_MAX_REDIRECTS = 3
-
-
 def _is_image_bytes(data):
     """PNG, JPEG or WebP, by their magic numbers rather than the file name."""
     return (data.startswith(b"\x89PNG\r\n\x1a\n") or data.startswith(b"\xff\xd8\xff")
@@ -8334,39 +8442,16 @@ def _read_image_file(path):
     return data
 
 
-def _check_public_url(url):
-    """Raise ValueError unless every address the URL's host resolves to is public."""
-    parsed = urlparse(url)
-    if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
-        raise ValueError(f"Not an http(s) URL: {url}")
-    try:
-        infos = socket.getaddrinfo(parsed.hostname, parsed.port, proto=socket.IPPROTO_TCP)
-    except (socket.gaierror, ValueError) as e:
-        raise ValueError(f"Can't resolve {parsed.hostname}: {e}")
-    for info in infos:
-        address = ipaddress.ip_address(info[4][0].split("%")[0])
-        if address.version == 6 and address.ipv4_mapped:
-            address = address.ipv4_mapped
-        if not address.is_global:
-            raise ValueError(f"{parsed.hostname} is a local or private address. "
-                             "Give a public image URL or a local file path instead.")
-
-
 def _fetch_public_image(url):
-    """Download an image named by URL. Local and private hosts are refused at
-    every redirect, so a URL can't reach into the user's own network."""
-    for _ in range(IMAGE_FETCH_MAX_REDIRECTS + 1):
-        _check_public_url(url)
-        response = requests.get(url, timeout=30, allow_redirects=False)
-        location = response.headers.get("Location")
-        if 300 <= response.status_code < 400 and location:
-            url = urljoin(url, location)
-            continue
-        response.raise_for_status()
-        if not _is_image_bytes(response.content):
-            raise ValueError(f"Not a PNG, JPEG or WebP image: {url}")
-        return response.content
-    raise ValueError("Too many redirects fetching the image")
+    """Download an image named by URL."""
+    try:
+        response = requests.get(url, timeout=30)
+    except Refused as refusal:
+        raise ValueError(f"{refusal} Give a public image URL or a local file path instead.") from None
+    response.raise_for_status()
+    if not _is_image_bytes(response.content):
+        raise ValueError(f"Not a PNG, JPEG or WebP image: {url}")
+    return response.content
 
 
 def _premium_image_payload(image):
@@ -9075,10 +9160,11 @@ class BLENDERMCP_OT_PremiumBuyCredits(bpy.types.Operator):
 
     def execute(self, context):
         result = premium_request("POST", "/checkout", {"credits": self._count()})
-        if result.get("code") or not result.get("checkout_url"):
+        link = web_link(result.get("checkout_url"))
+        if result.get("code") or not link:
             self.report({'ERROR'}, result.get("message") or "Couldn't start the checkout.")
             return {'CANCELLED'}
-        bpy.ops.wm.url_open(url=result["checkout_url"])
+        bpy.ops.wm.url_open(url=link)
         self.report({'INFO'}, "Checkout opened in your browser. After paying, click Refresh to see your credits.")
         return {'FINISHED'}
 
@@ -9092,7 +9178,7 @@ class BLENDERMCP_OT_PremiumOpenAccount(bpy.types.Operator):
         # Portal links are per customer and short-lived, so fetch one per click.
         url = PREMIUM_MANAGE_URL_DEFAULT
         if premium_instance_id():
-            url = premium_request("GET", "/status?portal=1").get("manage_url") or url
+            url = web_link(premium_request("GET", "/status?portal=1").get("manage_url")) or url
         bpy.ops.wm.url_open(url=url)
         return {'FINISHED'}
 
@@ -9433,7 +9519,7 @@ class RenderBoyDeviceLogin:
 
     @property
     def link(self):
-        return self.verification_uri_complete or self.verification_uri
+        return web_link(self.verification_uri_complete) or web_link(self.verification_uri)
 
     def cancel(self):
         if not self.finished:
@@ -10565,7 +10651,7 @@ def _renderboy_draw_row(col, name, status, icon, reason=None, page_url="", cance
     sub = right.row(align=True)
     sub.alert = reason is not None
     sub.label(text=status)
-    if page_url:
+    if web_link(page_url):
         right.operator("wm.url_open", text="", icon='URL').url = renderboy_site_link(page_url)
     if cancel_job:
         right.operator("blendermcp.renderboy_cancel_job", text="", icon='CANCEL').job_id = cancel_job
@@ -10680,7 +10766,7 @@ def renderboy_draw_panel(layout, scene, prefs):
     col.separator()
     row = col.row(align=True)
     row.operator("wm.url_open", text="Add credit", icon='ADD').url = \
-        renderboy_site_link(_renderboy_account.get("add_credit_url") or RENDERBOY_CREDIT_URL)
+        renderboy_site_link(web_link(_renderboy_account.get("add_credit_url")) or RENDERBOY_CREDIT_URL)
     if source == "preferences":
         row.operator("blendermcp.renderboy_disconnect", text="Disconnect", icon='UNLINKED')
 
