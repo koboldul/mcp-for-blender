@@ -559,7 +559,7 @@ wheels = [
 
 [[package]]
 name = "mcp-for-blender"
-version = "3.0.0"
+version = "3.0.1"
 source = { editable = "." }
 dependencies = [
     { name = "annotated-types" },

@@ -90,7 +90,7 @@ def test_a_newer_server_on_pypi_is_offered(monkeypatch):
 
 @pytest.mark.parametrize("installed, offered", [
     ((BUNDLED[0], BUNDLED[1] - 1), True),   # an older addon, same protocol: only its version says so
-    ((BUNDLED[0], BUNDLED[1]), False),      # the bundled release
+    (BUNDLED[:3], False),                   # the bundled release
     ((BUNDLED[0], BUNDLED[1] + 1), False),  # newer: never downgraded
 ])
 def test_an_older_addon_is_offered_the_bundled_one(monkeypatch, installed, offered):
