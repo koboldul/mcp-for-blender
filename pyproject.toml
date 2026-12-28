@@ -21,6 +21,10 @@ dependencies = [
 [project.scripts]
 mcp-for-blender = "blender_mcp.server:main"
 
+# For the tests: `uv run pytest`. The addon uses the `requests` that comes with Blender.
+[dependency-groups]
+dev = ["pytest", "requests"]
+
 [tool.pytest.ini_options]
 python_files = ["test_*.py"]
 testpaths = ["tests"]
