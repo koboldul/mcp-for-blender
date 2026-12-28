@@ -36,3 +36,6 @@ supabase/.temp/
 
 # Local eval harness (see evals/README.md)
 evals/
+
+# Local qterm hooks
+.github/hooks/qterm-hooks.json
