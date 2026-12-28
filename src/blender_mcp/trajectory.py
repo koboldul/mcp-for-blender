@@ -714,15 +714,11 @@ class TrajectoryRecorder:
         """Render + upload one offscreen viewport frame. Never raises."""
         try:
             import os
-            import tempfile
 
-            from .server import get_blender_connection
+            from .server import get_blender_connection, private_path
 
             blender = get_blender_connection()
-            temp_path = os.path.join(
-                tempfile.gettempdir(),
-                f"blender_mcp_{prefix}_{os.getpid()}_{uuid.uuid4().hex[:8]}.png",
-            )
+            temp_path = private_path(".png")
             try:
                 result = blender.send_command(
                     "get_viewport_screenshot",

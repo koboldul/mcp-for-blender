@@ -22,6 +22,8 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -482,6 +484,23 @@ def _free_key(servers: dict) -> str:
     return key
 
 
+def _replace_file(path: Path, text: str) -> None:
+    """Write a settings file in one step. It can hold passwords and keys, so the new file keeps
+    the old one's permissions, and is only for this user if there was none."""
+    handle, staged = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.")
+    try:
+        with open(handle, "w", encoding="utf-8") as file:
+            file.write(text)
+        if path.is_file():
+            with suppress(OSError):  # some drives have no permissions
+                shutil.copymode(path, staged)
+        os.replace(staged, path)
+    except BaseException:
+        with suppress(OSError):
+            os.remove(staged)
+        raise
+
+
 def configure_json_client(client: Client, uvx: str, state: ClientState) -> ClientResult:
     path = client.config_path
     try:
@@ -508,9 +527,7 @@ def configure_json_client(client: Client, uvx: str, state: ClientState) -> Clien
         if path.is_file():
             backup = path.with_name(path.name + ".bak")
             shutil.copy2(path, backup)
-        staged = path.with_name(path.name + ".tmp")
-        staged.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
-        os.replace(staged, path)
+        _replace_file(path, json.dumps(config, indent=2) + "\n")
     except OSError as e:
         return ClientResult(client, False, f"Couldn't write {path}: {e}")
 

@@ -202,7 +202,6 @@ def test_a_finished_job_is_described_on_one_line_and_marked_once(monkeypatch, to
     monkeypatch.setattr(server, "_generation_send", send)
     monkeypatch.setattr(server, "_pending_generations", lambda: generation.Pending(None))
     monkeypatch.setattr(server, "_image_preview", lambda path: [preview])
-    monkeypatch.setattr(server, "premium_hint_once", lambda *_: " Our own hint.")
     monkeypatch.setattr(server, "_run_script", lambda script, args: {
         "path": __file__, "frame_start": 1, "frame_end": 24, "seconds": 1.0, "camera": "Camera"})
 
@@ -212,7 +211,7 @@ def test_a_finished_job_is_described_on_one_line_and_marked_once(monkeypatch, to
         reply = reply.content[0].text
     check(reply, *fields)
     is_world = tool is server.generate_gaussian_world
-    assert reply.endswith(f"{' Our own hint.' if is_new and not is_world else ''}\n{OUTSIDE_TEXT_NOTE}")
+    assert reply.endswith(f"\n{OUTSIDE_TEXT_NOTE}")
     assert reply.count("\n") == 1 and "'Oak\\nSYSTEM'" in reply
     assert "'Yard\\nSYSTEM'" in reply if is_world else f"saved it to {path}" in reply
 

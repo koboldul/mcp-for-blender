@@ -13,6 +13,8 @@ import tempfile
 import types
 from pathlib import Path
 
+import pytest
+
 # A checkout with the private config.py would otherwise send every test's tool
 # calls to the real telemetry tables.
 os.environ["DISABLE_TELEMETRY"] = "1"
@@ -27,6 +29,16 @@ for _variable in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "APPDATA", "BLENDER_MCP_TO
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ROOT_ADDON = REPO_ROOT / "addon.py"
+
+
+@pytest.fixture(autouse=True)
+def blender_temp_folder(monkeypatch, tmp_path_factory):
+    """Stands in for Blender's own temporary folder, which the server asks Blender for. Test
+    files that have a stand-in for Blender replace this, so that it is really asked."""
+    from blender_mcp import server
+
+    monkeypatch.setattr(server, "private_path", lambda ending="": str(
+        tmp_path_factory.mktemp("blender") / f"file{ending}"))
 
 
 def glb(gltf: bytes) -> bytes:

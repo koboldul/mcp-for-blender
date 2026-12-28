@@ -16,6 +16,7 @@ import asyncio
 import json
 import re
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -179,7 +180,9 @@ class HistoricalAddon:
         if not literal:
             return {"executed": True, "result": ""}
         args = json.loads(json.loads(literal.group(1)))
-        if "filepath" in args:  # look
+        if not args:  # Blender's own temporary folder
+            result = {"folder": tempfile.gettempdir()}
+        elif "filepath" in args:  # look
             Path(args["filepath"]).write_bytes(PNG)
             result = {"mode": args["mode"], "targets": 1, "center": [0, 0, 0], "size": [1, 1, 1]}
         elif "names" in args:  # bounds
@@ -190,6 +193,11 @@ class HistoricalAddon:
                                  "world_hdri": None, "unit_scale": 1.0, "object_counts": {}, "selected": [],
                                  "active": None, "mode": "OBJECT"}, "lines": [], "total": 0, "shown": 0}
         return {"executed": True, "result": blender_scripts.RESULT_MARKER + json.dumps(result)}
+
+
+@pytest.fixture(autouse=True)
+def blender_temp_folder(monkeypatch, tmp_path):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
 
 
 @pytest.fixture(params=list(HISTORY), ids=list(HISTORY))

@@ -12,6 +12,7 @@ import json
 import threading
 import socket
 import select
+import stat
 import ipaddress
 import queue
 import time
@@ -182,7 +183,7 @@ OBJ_MATERIALS = re.compile(rb"(?:\A|[\0- ])mtllib([^\n]*)")
 MTL_TEXTURE = re.compile(rb"(?:\A|[\0- ])(?:map_|refl|bump|disp|decal|norm)([^\n]*)", re.IGNORECASE)
 # A text in an FBX file that starts like a network address. Paths on a disk are normal there: the
 # computer that made the file leaves its own.
-FBX_NETWORK_NAME = re.compile(rb"S..\0\0[\\/]{2,}[^\0- ]", re.DOTALL)
+FBX_NETWORK_NAME = re.compile(rb"S..\0\0(?:[\\/]{2,}[^\0- ]|[\\/]\?\?[\\/])", re.DOTALL)
 
 
 def _refuse_model(name):
@@ -2288,6 +2289,7 @@ class BlenderMCPServer:
         Registered once by start(); returns the poll interval so Blender keeps
         calling it. All bpy access happens here, on the main thread.
         """
+        global _command_abandoned
         if not self.running:
             return None
 
@@ -2309,6 +2311,7 @@ class BlenderMCPServer:
                 print(f"Skipped command {command.get('type')}: client disconnected before it ran")
                 continue
 
+            _command_abandoned = lambda: self._client_gone(client)
             try:
                 response = self.execute_command(command)
                 response_json = json.dumps(response)
@@ -2319,6 +2322,8 @@ class BlenderMCPServer:
                 print(f"Error executing command: {str(e)}")
                 traceback.print_exc()
                 response_json = json.dumps({"status": "error", "message": str(e)})
+            finally:
+                _command_abandoned = None
 
             try:
                 self._send_answer(client, response_json)
@@ -3974,7 +3979,7 @@ class BlenderMCPServer:
             }
 
         dest_dir = tempfile.mkdtemp(prefix="blender_mcp_polyhaven_")
-        dest_path = os.path.join(dest_dir, f"{asset_id}_{resolution}.{file_format}")
+        dest_path = os.path.join(dest_dir, _safe_file_name(f"{asset_id}_{resolution}.{file_format}", "hdri"))
 
         try:
             _polyhaven_download(file_info, dest_path)
@@ -4154,11 +4159,12 @@ class BlenderMCPServer:
             for map_key, role in wanted.items():
                 file_info = files_data[map_key][resolution][file_format]
                 dest_path = os.path.join(
-                    dest_dir, f"{asset_id}_{map_key}_{resolution}.{file_format}"
+                    dest_dir, _safe_file_name(f"{asset_id}_{map_key}_{resolution}.{file_format}", "map")
                 )
                 _polyhaven_download(file_info, dest_path)
 
-                image = bpy.data.images.load(dest_path, check_existing=True)
+                # Not the image that is already there: two maps can have the same cleaned name.
+                image = bpy.data.images.load(dest_path, check_existing=False)
                 image.name = f"{asset_id}_{map_key}"
                 _polyhaven_set_colorspace(image, is_color_data=role in POLYHAVEN_COLOR_ROLES)
                 image.pack()
@@ -4217,7 +4223,8 @@ class BlenderMCPServer:
         if not file_info:
             return None
 
-        main_file_path = os.path.join(dest_dir, os.path.basename(file_info["url"].split("?")[0]))
+        main_file_path = os.path.join(
+            dest_dir, _safe_file_name(file_info["url"].split("?")[0], f"model.{file_format}"))
         _polyhaven_download(file_info, main_file_path)
 
         for include_path, include_info in (file_info.get("include") or {}).items():
@@ -7334,6 +7341,16 @@ def read_media_file(path, kind):
     return data, mime
 
 
+# Set while a command runs: tells whether the MCP server that sent it has stopped waiting.
+_command_abandoned = None
+NOT_STARTED = "The MCP server stopped waiting, so nothing was started"
+
+
+def _nobody_waits():
+    """True once nobody would get what a paid job makes."""
+    return _command_abandoned is not None and _command_abandoned()
+
+
 def upload_media(sources, kind, initiate):
     """Public URLs for images or a video: http(s) URLs as given, local files
     uploaded to the signed URL initiate(file_name, content_type, size) returns
@@ -7357,6 +7374,8 @@ def upload_media(sources, kind, initiate):
         if not 200 <= response.status_code < 300:
             raise ValueError(f"Uploading the file failed (HTTP {response.status_code})")
         urls.append(target["file_url"])
+    if _nobody_waits():  # generating comes next
+        raise ValueError(NOT_STARTED)
     return urls
 
 
@@ -7407,13 +7426,36 @@ def fal_missing_output(output, media):
     return f"The generator finished without a{'n image' if media == 'image' else ' video'}"
 
 
+_temporary_output = None
+
+
+def temporary_output_dir():
+    """Where results go while the .blend has never been saved. Everyone on the computer shares the
+    temporary folder around it, so this has to be one that only the user can open. Its name stays
+    the same, so that a download goes on where it stopped before Blender was restarted."""
+    global _temporary_output
+    folder = osp.join(tempfile.gettempdir(), "mcp-for-blender")
+    if os.name == "nt":
+        return folder  # everyone has a temporary folder of their own there
+    folder += f"-{os.getuid()}"
+    with suppress(FileExistsError):
+        os.mkdir(folder, 0o700)
+    found = os.lstat(folder)
+    if stat.S_ISDIR(found.st_mode) and found.st_uid == os.getuid() and not found.st_mode & 0o077:
+        return folder
+    # Somebody else took that name.
+    if _temporary_output is None or not osp.isdir(_temporary_output):
+        _temporary_output = tempfile.mkdtemp(prefix="mcp-for-blender-")
+    return _temporary_output
+
+
 def media_output_dir():
     """(directory, temporary): a generated folder next to the saved .blend, or
     a temporary folder while the .blend has never been saved."""
     blend = getattr(bpy.data, "filepath", "")
     if blend:
         return osp.join(osp.dirname(blend), "generated"), False
-    return osp.join(tempfile.gettempdir(), "mcp-for-blender", "generated"), True
+    return osp.join(temporary_output_dir(), "generated"), True
 
 
 def _media_extension(file, media):
@@ -7442,11 +7484,18 @@ def save_media(url, name, extension):
         counter += 1
     response = requests.get(url, stream=True, timeout=MEDIA_DOWNLOAD_TIMEOUT)
     response.raise_for_status()
-    partial = path + ".part"
-    with open(partial, "wb") as f:
-        for chunk in response.iter_content(chunk_size=65536):
-            f.write(chunk)
-    os.replace(partial, path)
+    # The folder can come with a stranger's project. So the unfinished file has a name nobody can
+    # guess, and "x" writes to a new file only, never through a link.
+    partial = f"{path}.{secrets.token_hex(8)}.part"
+    try:
+        with open(partial, "xb") as f:
+            for chunk in response.iter_content(chunk_size=65536):
+                f.write(chunk)
+        os.replace(partial, path)
+    except BaseException:
+        with suppress(OSError):
+            os.remove(partial)
+        raise
     return {"path": path, "temporary": temporary}
 
 
@@ -7482,8 +7531,13 @@ MODEL_DOWNLOAD_TIMEOUT = 120
 
 
 def _safe_file_name(name, fallback):
-    name = re.sub(r"[^A-Za-z0-9._-]", "_", osp.basename(str(name or "")))
-    return name if name.strip(".") else fallback
+    """`name`, or else `fallback`, as a plain file name without a folder. Either one can hold
+    text from an online service, so both are cleaned."""
+    for text in (name, fallback):
+        cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", osp.basename(str(text or "")))
+        if cleaned.strip("."):
+            return cleaned
+    return "file"
 
 
 def _match_texture_names(directory):
@@ -7507,16 +7561,15 @@ def _match_texture_names(directory):
 def _download_model_files(files, directory):
     """files: [{role, format, url, file_name}]. Returns (model path, format)."""
     model = None
-    used = set()
     for index, file in enumerate(files):
         url = str(file.get("url") or "")
         if not re.match(r"^https?://", url, re.IGNORECASE):
             raise ValueError("Invalid model file URL.")
         fmt = str(file.get("format") or "").lower()
         name = _safe_file_name(file.get("file_name"), f"{file.get('role') or 'file'}.{fmt or 'bin'}")
-        if name in used:
+        # Asked of the disk, because Windows and macOS don't tell "A" from "a".
+        while osp.lexists(osp.join(directory, name)):
             name = f"{index}_{name}"
-        used.add(name)
         path = osp.join(directory, name)
         response = requests.get(url, stream=True, timeout=MODEL_DOWNLOAD_TIMEOUT)
         response.raise_for_status()
@@ -7917,7 +7970,8 @@ def _worldlabs_jobs_dir():
     except Exception:
         directory = None
     if not directory:
-        directory = osp.join(tempfile.gettempdir(), "blendermcp_worlds")
+        # Not the temporary folder, where everyone on the computer can put files.
+        directory = osp.join(osp.expanduser("~"), ".blender-mcp", "worlds")
         os.makedirs(directory, exist_ok=True)
     return directory
 
@@ -8584,6 +8638,19 @@ def _premium_mime(suffix):
     return {"jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp"}.get(suffix, "image/png")
 
 
+def _premium_start_job(payload):
+    """Start a job, which costs credits, and answer like premium_request."""
+    for _attempt in range(2):
+        if _nobody_waits():
+            return {"error": NOT_STARTED}
+        result = premium_request("POST", "/jobs", payload)
+        # The first attempt may have reached the server; the same
+        # client_request_id returns that job instead of charging again.
+        if result.get("code") != "NETWORK_ERROR":
+            break
+    return result
+
+
 def premium_create_job(model, quality="standard", text_prompt=None, image=None, bbox_condition=None, extra=None):
     if bool(text_prompt) == bool(image):
         return {"error": "Give exactly one of a text prompt or an image."}
@@ -8606,12 +8673,7 @@ def premium_create_job(model, quality="standard", text_prompt=None, image=None, 
     if bbox_condition:
         payload["bbox_condition"] = bbox_condition
     payload.update(extra or {})
-    result = premium_request("POST", "/jobs", payload)
-    if result.get("code") == "NETWORK_ERROR":
-        # The first attempt may have reached the server; the same
-        # client_request_id returns that job instead of charging again.
-        result = premium_request("POST", "/jobs", payload)
-    return result
+    return _premium_start_job(payload)
 
 
 def _premium_job(job_id):
@@ -8791,11 +8853,7 @@ def premium_create_rig_job(obj, provider, rig_type):
         finally:
             with suppress(Exception):
                 shutil.rmtree(temp_dir)
-    result = premium_request("POST", "/jobs", payload)
-    if result.get("code") == "NETWORK_ERROR":
-        # The first attempt may have reached the server; the same
-        # client_request_id returns that job instead of charging again.
-        result = premium_request("POST", "/jobs", payload)
+    result = _premium_start_job(payload)
     if not result.get("job_id"):
         return result
     return {"job_id": result["job_id"], "kind": "prm", "input": "task" if kind else "upload",
@@ -8993,11 +9051,7 @@ def premium_create_media_job(media, prompt=None, images=None, video=None, aspect
         resolution = resolution or media_video_resolution()
         payload["video_url"] = video_url
         payload["resolution"] = resolution
-    result = premium_request("POST", "/jobs", payload)
-    if result.get("code") == "NETWORK_ERROR":
-        # The first attempt may have reached the server; the same
-        # client_request_id returns that job instead of charging again.
-        result = premium_request("POST", "/jobs", payload)
+    result = _premium_start_job(payload)
     if not result.get("job_id"):
         return _premium_media_reply(result, media)
     reply = {"job_id": result["job_id"], "kind": "prm", "model": label, "message": premium_summary()}
@@ -10430,7 +10484,7 @@ def renderboy_output_dir(job_id):
     blend = getattr(bpy.data, "filepath", "")
     if blend:
         return osp.join(osp.dirname(blend), "renders", job_id), False
-    return osp.join(tempfile.gettempdir(), "mcp-for-blender", "renders", job_id), True
+    return osp.join(temporary_output_dir(), "renders", job_id), True
 
 
 def _renderboy_target(folder, name):

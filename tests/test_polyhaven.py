@@ -18,6 +18,8 @@ Every request here is mocked; the suite never touches the network.
 """
 import hashlib
 import importlib.util
+import os
+import re
 import sys
 import types
 
@@ -1170,6 +1172,41 @@ def test_model_includes_cannot_escape_the_download_directory(server, monkeypatch
     # disk is a file that was written outside it.
     leaked = sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*") if p.is_file())
     assert leaked == [], f"files written outside the download directory: {leaked}"
+
+
+@pytest.mark.parametrize("name", ["../../escape", "..\\..\\escape", "C:escape"])
+def test_what_poly_haven_calls_a_file_leads_to_no_other_folder(server, monkeypatch, tmp_path, name):
+    """A map's file is called after its key, a model's after its address and a sky's after its
+    resolution. The API controls them all."""
+    addon, srv = server
+    saved = []
+    download = addon._polyhaven_download
+    monkeypatch.setattr(addon, "_polyhaven_download", lambda info, path: saved.append(path) or download(info, path))
+    addon.bpy.data.libraries.contents = MODEL_WITH_A_STOWAWAY
+    texture = {f"diff{name}": {"1k": {"jpg": _file(f"{CDN}/odd_1k.jpg", b"odd")}}}
+    model = {"blend": {"1k": {"blend": _file(f"{CDN}/Models/{name}.blend", _blend_bytes(BLEND_HEADER_293))}}}
+    sky = {"hdri": {f"1k{name}": {"hdr": _file(f"{CDN}/odd_1k.hdr", b"odd")}}}
+    for files, *asset in ((texture, "textures", "1k", "jpg"), (model, "models", "1k", "blend"),
+                          (sky, "hdris", f"1k{name}", "hdr")):
+        _install_requests(monkeypatch, addon, files=files)
+        result = srv.download_polyhaven_asset(MODEL_SLUG, *asset)
+        assert result.get("success"), result
+    assert len(saved) == 3
+    for path in saved:
+        folder, file_name = os.path.split(path)
+        assert os.path.dirname(folder) == str(tmp_path) and re.fullmatch(r"[A-Za-z0-9._-]+", file_name)
+
+
+def test_two_maps_whose_cleaned_names_are_the_same_stay_two_images(server, monkeypatch):
+    addon, srv = server
+    maps = ("Rough", f"col/{MODEL_SLUG}_Rough")
+    _install_requests(monkeypatch, addon, files={
+        key: {"1k": {"jpg": _file(f"{CDN}/{number}.jpg", key.encode())}} for number, key in enumerate(maps)})
+    result = srv.download_polyhaven_asset(MODEL_SLUG, "textures", "1k", "jpg")
+    assert result.get("success"), result
+    assert {image.name for image in addon.bpy.data.images} == {f"{MODEL_SLUG}_{key}" for key in maps}
+
+
 def _mkdir(path):
     path.mkdir(parents=True, exist_ok=True)
     return path

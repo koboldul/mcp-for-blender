@@ -17,7 +17,7 @@ from test_meshy import _load_addon
 
 ON_A_SHARE = (
     "//server/share/wood.png", "\\\\öffice\\share\\wood.png", "\\\\server\\share\\wood.png", "/\\server/share/wood.png",
-    "\\\\?\\UNC\\server\\share\\wood.png", "\\\\server@80\\share\\wood.png",
+    "\\\\?\\UNC\\server\\share\\wood.png", "\\\\server@80\\share\\wood.png", "\\??\\UNC\\server\\share\\wood.png",
 )
 OUTSIDE = (*ON_A_SHARE, "/etc/wood.png", "\\wood.png", "C:\\wood.png", "C:wood.png", "../wood.png",
            "..\\wood.png", "textures/../../wood.png")

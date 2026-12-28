@@ -39,6 +39,8 @@ What it does not do:
   that shows the Cycles render, even right after the file is opened.
 * Other add-ons are not reviewed. A script can use commands they put into
   Blender's own groups, and change settings they keep in the scene.
+* API keys that an older version of this add-on saved in the open .blend file
+  may be read by a script that lists the properties of a scene.
 """
 
 from __future__ import annotations

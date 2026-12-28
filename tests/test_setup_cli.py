@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import sys
 from pathlib import Path
 
@@ -82,6 +83,33 @@ def test_creates_missing_file_without_backup(tmp_path):
     result = configure_json_client(_client(path), UVX, ClientState(NEW))
     assert result.ok and result.backup is None
     assert json.loads(path.read_text()) == {"mcpServers": {"blender": {"command": UVX, "args": ["mcp-for-blender"]}}}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows keeps the whole home folder private")
+@pytest.mark.parametrize("before, after", [(0o600, 0o600), (0o640, 0o640), (0o644, 0o644), (None, 0o600)])
+def test_a_settings_file_keeps_its_permissions(tmp_path, before, after):
+    """It can hold passwords and keys of other servers."""
+    path = tmp_path / "mcp.json"
+    if before:
+        _write(path, {"mcpServers": {"other": {"command": "npx", "env": {"API_KEY": "secret"}}}})
+        path.chmod(before)
+    assert configure_json_client(_client(path), UVX, ClientState(NEW)).ok
+    modes = {file.name: stat.S_IMODE(file.stat().st_mode) for file in tmp_path.iterdir()}
+    assert modes == {"mcp.json": after, **({"mcp.json.bak": before} if before else {})}
+
+
+def test_a_settings_file_that_cannot_be_replaced_stays_as_it_is(tmp_path, monkeypatch):
+    path = tmp_path / "mcp.json"
+    _write(path, {"mcpServers": {}})
+
+    def in_use(_source, _target):
+        raise PermissionError("the file is in use")
+
+    monkeypatch.setattr(setup_cli.os, "replace", in_use)
+    result = configure_json_client(_client(path), UVX, ClientState(NEW))
+    assert not result.ok and "the file is in use" in result.message
+    assert json.loads(path.read_text()) == {"mcpServers": {}}
+    assert {file.name for file in tmp_path.iterdir()} == {"mcp.json", "mcp.json.bak"}
 
 
 def test_vscode_and_opencode_formats(tmp_path):

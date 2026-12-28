@@ -1,8 +1,12 @@
 """Premium tells the agent which generators the user's plan includes."""
+import asyncio
 import types
 
-from blender_mcp import server
-from blender_mcp.premium_hint import premium_generation_guidance
+import pytest
+
+from blender_mcp import generation, server
+from blender_mcp.premium_hint import PREMIUM_URL, premium_generation_guidance
+from test_media import MP4, _Ctx, _tool_env
 from test_sketchfab_status import _load_addon
 
 
@@ -23,6 +27,36 @@ def test_guidance_names_only_the_enabled_generators():
     assert "Tripo" in text and "Hunyuan3D" in text
     assert "generate_3d" in text
     assert "hyper3d" not in text.lower()
+
+
+@pytest.mark.parametrize("tool, arguments", [
+    (server.generate_3d, {"prompt": "a fox"}), (server.generate_image, {"prompt": "a fox"}), (server.generate_video, {}),
+], ids=["3d", "image", "video"])
+def test_the_agent_is_not_told_to_advertise_premium(monkeypatch, tmp_path, tool, arguments):
+    """It used to be, once per chat, when a generator ran on the user's own key."""
+    chat = _Ctx()
+    chat.request_context = types.SimpleNamespace(session=object())
+    video = tmp_path / "control.mp4"
+    video.write_bytes(MP4)
+    _tool_env(monkeypatch, lambda command, params: {
+        "create_meshy_job": {"task_id": "1", "kind": "i2m"},
+        "create_media_job": {"job_id": "1", "kind": "h3" if tool is server.generate_video else "nbp"},
+    }.get(command, {"status": "IN_PROGRESS"}), {"image": {"enabled": True}, "video": {"enabled": True}})
+    pending = generation.Pending(tmp_path / "pending.json")
+    monkeypatch.setattr(server, "_pending_generations", lambda: pending)
+    monkeypatch.setattr(server, "_premium_generators", lambda _blender: [])
+    monkeypatch.setattr(server, "_own_key_generators", lambda _blender: {"meshy": True})
+    monkeypatch.setattr(server, "_run_script", lambda _script, _args: {
+        "path": str(video), "frame_start": 1, "frame_end": 24, "seconds": 1.0, "camera": "Camera"})
+    monkeypatch.setattr(generation, "POLL_INTERVAL_S", 1000)
+    for expected in ("Still generating", "so it resumed that generation"):
+        reply = asyncio.run(tool(chat, **arguments))
+        reply = reply if isinstance(reply, str) else reply.content[0].text
+        assert expected in reply and "premium" not in reply.lower()
+
+
+def test_no_tool_description_links_to_premium():
+    assert [tool.name for tool in asyncio.run(server.mcp.list_tools()) if PREMIUM_URL in tool.description] == []
 
 
 class _Blender:

@@ -15,7 +15,6 @@ import contextlib
 import io
 import json
 import sys
-import tempfile
 import traceback
 import types
 from pathlib import Path
@@ -230,9 +229,15 @@ class StandInBlender:
         return {"executed": True, "result": printed.getvalue()}
 
 
+@pytest.fixture(autouse=True)
+def blender_temp_folder(tmp_path):
+    return tmp_path
+
+
 @pytest.fixture
-def blender(monkeypatch):
+def blender(monkeypatch, blender_temp_folder):
     connection = StandInBlender()
+    connection.bpy.app.tempdir = str(blender_temp_folder)
     monkeypatch.delenv(SAFE_MODE_ENV, raising=False)
     monkeypatch.setattr(server, "get_blender_connection", lambda: connection)
     plain_viewport = lambda *_a, **_k: CallToolResult(content=[])  # noqa: E731
@@ -341,10 +346,9 @@ def test_one_picture_even_if_an_animation_switches_stereo_on_again(
 @pytest.mark.parametrize("kind", ["byte", "float", "render"])
 @pytest.mark.parametrize("views", [("",), ("left", "right"), ("left", "/planted")])
 def test_an_image_is_shown_without_leaving_files_behind(
-    views, kind, output, blender, monkeypatch, tmp_path
+    views, kind, output, blender, tmp_path
 ):
     """Blender would save a name such as "/planted" to another folder, if there is one."""
-    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     settings = blender.scenes[0].render.image_settings = _ImageSettings(*output)
     image = _Image("Wood", views, is_float=kind == "float")
     if kind == "render":

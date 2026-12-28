@@ -3,8 +3,10 @@ saved as files. Covers the addon's own-key and Premium paths, the shared flow an
 tools, including the camera frame and the layout video they render.
 """
 import asyncio
+import contextlib
 import importlib.util
 import os
+import socket
 import types
 
 import pytest
@@ -250,6 +252,41 @@ def test_save_puts_the_file_next_to_the_blend_under_a_new_name(monkeypatch, tmp_
     assert (folder / "Fox_Look.png").read_bytes() == PNG
 
 
+def test_save_goes_through_no_link_that_was_already_there(monkeypatch, tmp_path):
+    """The folder can come with a stranger's project."""
+    addon, bpy, _prefs = _ready(monkeypatch)
+    bpy.data.filepath = str(tmp_path / "shot.blend")
+    mine, missing, folder = tmp_path / "mine.txt", tmp_path / "missing.txt", tmp_path / "generated"
+    mine.write_text("mine")
+    folder.mkdir()
+    try:
+        (folder / "Fox.png.part").symlink_to(mine)
+        (folder / "Fox.png").symlink_to(missing)
+    except OSError:
+        pytest.skip("this account can't make links")
+    addon._fal_results[("nbp", "r1")] = {"images": [{"url": "https://v3.fal.media/files/out"}]}
+    addon.requests.get = lambda url, **_k: _Download(PNG)
+    reply = addon.BlenderMCPServer().save_media_result(media="image", job_id="r1", kind="nbp", name="Fox")
+    assert mine.read_text() == "mine" and not missing.exists()
+    assert reply["path"] == str(folder / "Fox.png") and not (folder / "Fox.png").is_symlink()
+    assert (folder / "Fox.png").read_bytes() == PNG
+
+
+def test_a_save_that_fails_leaves_no_unfinished_file(monkeypatch, tmp_path):
+    class Broken(_Download):
+        def iter_content(self, chunk_size=0):
+            yield self.data
+            raise ConnectionError("the connection was lost")
+
+    addon, bpy, _prefs = _ready(monkeypatch)
+    bpy.data.filepath = str(tmp_path / "shot.blend")
+    addon._fal_results[("nbp", "r1")] = {"images": [{"url": "https://v3.fal.media/files/out"}]}
+    addon.requests.get = lambda url, **_k: Broken(PNG)
+    reply = addon.BlenderMCPServer().save_media_result(media="image", job_id="r1", kind="nbp", name="Fox")
+    assert reply["succeed"] is False and "the connection was lost" in reply["error"]
+    assert list((tmp_path / "generated").iterdir()) == []
+
+
 def test_save_uses_a_temporary_folder_for_an_unsaved_blend(monkeypatch, tmp_path):
     addon, bpy, _prefs = _ready(monkeypatch)
     bpy.data.filepath = ""
@@ -296,6 +333,46 @@ def test_premium_image_uploads_through_the_server_and_needs_no_key(monkeypatch, 
     assert {k: job[k] for k in ("operation", "model", "quality", "prompt", "image_urls", "aspect_ratio")} == {
         "operation": "image", "model": "nano-banana-pro", "quality": "standard", "prompt": "finish it",
         "image_urls": ["https://v3.fal.media/files/p1"], "aspect_ratio": "auto"}
+
+
+@pytest.mark.parametrize("waits", [True, False], ids=["server waits", "server gave up"])
+@pytest.mark.parametrize("premium", [False, True], ids=["own key", "premium"])
+@pytest.mark.parametrize("media", ["image", "video"])
+def test_nothing_is_bought_once_the_server_stopped_waiting(monkeypatch, tmp_path, media, premium, waits):
+    """A slow upload can take longer than the server waits. Then nobody would get the result."""
+    addon, _bpy, _prefs = _ready(monkeypatch)
+    calls = _premium(monkeypatch, addon)[0] if premium else _fal(addon)
+    ours, servers = socket.socketpair()
+    request = addon.requests.request
+
+    def upload(method, url, **options):
+        if method == "PUT" and not waits:
+            servers.close()
+        return request(method, url, **options)
+
+    addon.requests.request = upload
+    addon.get_edit_recorder = lambda: types.SimpleNamespace(agent_command=contextlib.nullcontext)
+    params = {"media": media, "prompt": "dusk", "images": [_file(tmp_path, "cam.png", PNG)]}
+    if media == "video":
+        params["video"] = _file(tmp_path, "c.mp4", MP4)
+    listener = addon.BlenderMCPServer()
+    listener.running, listener._clients[ours] = True, types.SimpleNamespace(sender=None)
+    listener.command_queue.put(({"type": "create_media_job", "params": params}, ours))
+    with ours, servers:
+        listener._drain_command_queue()
+    bought = [call for call in calls if call[:2] == ("POST", "/jobs")] if premium else [
+        call for call in calls if call["url"].startswith(addon.FAL_QUEUE_URL)]
+    assert len(bought) == waits
+
+
+@pytest.mark.parametrize("waits", [True, False], ids=["server waits", "server gave up"])
+def test_premium_is_only_asked_again_while_the_server_waits(monkeypatch, waits):
+    addon, _bpy, _prefs = _ready(monkeypatch)
+    asked = []
+    monkeypatch.setattr(addon, "premium_request", lambda *request: asked.append(request) or {"code": "NETWORK_ERROR"})
+    monkeypatch.setattr(addon, "_command_abandoned", lambda: bool(asked) and not waits)
+    addon._premium_start_job({"client_request_id": "1"})
+    assert asked == [("POST", "/jobs", {"client_request_id": "1"})] * (2 if waits else 1)
 
 
 def test_premium_video_sends_the_sidebar_resolution(monkeypatch, tmp_path):
@@ -599,7 +676,6 @@ def test_generate_video_renders_the_layout_then_sends_it(monkeypatch, tmp_path):
     })
     server = _tool_env(monkeypatch, send, {"video": {"enabled": True, "mode": "BYOK"}})
     monkeypatch.setattr(server, "_run_script", run_script)
-    monkeypatch.setattr(server, "premium_hint_once", lambda *_a: "")
     reply = asyncio.run(server.generate_video(_Ctx(), prompt="the box is a car", references=["/tmp/look.png"],
                                               frame_start=1, frame_end=120, resolution="768p", wait_seconds=10))
     assert seen["max_seconds"] == 15 and seen["frame_start"] == 1 and seen["frame_end"] == 120

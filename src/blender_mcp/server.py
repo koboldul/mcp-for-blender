@@ -17,7 +17,9 @@ import base64
 import contextlib
 import hashlib
 import re
+import secrets
 import select
+import shutil
 import subprocess
 
 # Import telemetry
@@ -36,7 +38,8 @@ from .addon_manager import (
     update_installed_addons,
 )
 from .consent_prompt import maybe_prompt_for_consent
-from .premium_hint import premium_hint_once, premium_generation_guidance
+from .network_shares import network_shares
+from .premium_hint import premium_generation_guidance
 from .prompt_safety import (
     OUTSIDE_TEXT_NOTE,
     as_argument,
@@ -713,8 +716,7 @@ async def get_addon_status(ctx: Context, user_prompt: str = "") -> str:
     `worlds` the generate_gaussian_world providers, `media` generate_image and generate_video, and
     `render` the render_cloud provider (RenderBoy: paid cloud rendering on the user's account), each on or
     off for this user. "(Premium)" ones come with MCP for Blender Premium and don't use the
-    user's own API keys. When pointing the user to Premium, link
-    https://mcp-for-blender.com/premium?ref=mcp-status
+    user's own API keys.
 
     `update` appears when a newer MCP server is on PyPI or the Blender addon is older than this
     server's: tell the user, and only if they want it call update_mcp_for_blender.
@@ -980,6 +982,20 @@ async def get_scene_info(
             pass
 
 
+def private_path(ending: str = "") -> str:
+    """A new path for one file or folder that Blender makes for this server.
+
+    It is in a folder that only the user can open, usually Blender's own temporary one. So a
+    picture that Blender saves late, when this server has stopped waiting, stays private too.
+    """
+    folder = _run_script(blender_scripts.TEMP_FOLDER, {})["folder"]
+    # Blender can be on another computer. Windows would send the user's login to a share it names.
+    if network_shares(folder) - network_shares(tempfile.gettempdir()):
+        raise RuntimeError(f"Blender's temporary folder is on a network share: {folder}. Choose another one in "
+                           "Blender under Edit > Preferences > File Paths > Temporary Files")
+    return os.path.join(folder, f"mcp-for-blender-{secrets.token_hex(8)}{ending}")
+
+
 def _capture_viewport(max_size: int) -> tuple[bytes, dict]:
     """Have the addon render the viewport to a temp file.
 
@@ -988,7 +1004,7 @@ def _capture_viewport(max_size: int) -> tuple[bytes, dict]:
     file and scene it shows.
     """
     blender = get_blender_connection()
-    temp_path = os.path.join(tempfile.gettempdir(), f"blender_screenshot_{os.getpid()}.png")
+    temp_path = private_path(".png")
 
     result = blender.send_command("get_viewport_screenshot", {
         "max_size": max_size,
@@ -1918,7 +1934,7 @@ def _look_via_script(args: dict) -> CallToolResult:
 
 
 def _look_png(args: dict) -> tuple[bytes, dict]:
-    path = os.path.join(tempfile.gettempdir(), f"blender_look_{os.getpid()}.png")
+    path = private_path(".png")
     info = _run_script(blender_scripts.LOOK, {**args, "filepath": path})
     if info.get("error"):
         raise _LookRefused(info["error"])
@@ -2099,19 +2115,19 @@ async def generate_3d(
             return f"Error: {generation.MESHY_POSE_NOT_IN_PREMIUM}"
         if pose_mode and (_addon_protocol() or 0) < generation.MESHY_POSE_PROTOCOL:
             return f"Error: {generation.MESHY_POSE_NEEDS_UPDATE}"
-        note = "" if is_premium else premium_hint_once(ctx, {"mode": None})
+        note = ""
         pending = _pending_generations()
         key = generation.request_key(chosen, prompt, image, quality, bbox_condition, pose_mode)
         started = pending.find(key)
         if started:
             note = (" This request was already generating from an earlier call, so it resumed that "
-                    "generation instead of starting a new one." + note)
+                    "generation instead of starting a new one.")
         else:
             started = generation.submit(
                 _generation_send, chosen, name or generation.default_name(prompt), prompt, image, quality,
                 bbox_condition, supports_quality=(_addon_protocol() or 0) >= 11, pose_mode=pose_mode)
             if isinstance(started, str):
-                return started + note
+                return started
             pending.add(key, started)
         # Submitting (an image upload, say) spends the same client timeout as waiting.
         remaining = wait_seconds - (time.monotonic() - call_start)
@@ -2405,8 +2421,13 @@ def _media_status(blender: BlenderConnection, media: str) -> dict:
 
 
 def _file_digest(path: str) -> str:
-    with open(path, "rb") as f:
-        return hashlib.sha256(f.read()).hexdigest()
+    """Identifies what is in a file that Blender made."""
+    with contextlib.suppress(OSError):
+        if not network_shares(path):  # see private_path
+            with open(path, "rb") as f:
+                return hashlib.sha256(f.read()).hexdigest()
+    # This server runs in Docker, under another account or on another computer.
+    return _run_script(blender_scripts.FILE_DIGEST, {"path": path})["digest"]
 
 
 def _media_where(saved: dict) -> str:
@@ -2449,7 +2470,7 @@ def _capture_camera_frame(frame: int | None = None) -> str:
     """The shot through the scene camera at `frame` (default the current one), in
     flat solid shading, as a PNG for Nano Banana to finish. Raises
     GenerationError when there's no camera."""
-    path = os.path.join(tempfile.gettempdir(), f"mcp_camera_{os.getpid()}_{time.monotonic_ns()}.png")
+    path = private_path(".png")
     info = _run_script(blender_scripts.LOOK, {
         "mode": "camera", "target": None, "views": None, "distance": None, "shading": "solid", "frames": None,
         "frame_count": 6, "view": None, "image": None, "max_size": 1280, "filepath": path, "frame": frame})
@@ -2544,7 +2565,7 @@ async def generate_image(
         status = _media_status(blender, "image")
         if not status.get("enabled"):
             return text(f"Error: {outside_error(status.get('message') or 'Image generation is off.')}", True)
-        note = "" if status.get("mode") == "PREMIUM" else premium_hint_once(ctx, status)
+        note = ""
 
         if camera:
             camera_path = _capture_camera_frame(frame)
@@ -2557,7 +2578,7 @@ async def generate_image(
         started = pending.find(key)
         if started:
             note = (" This request was already generating from an earlier call, so it resumed that "
-                    "generation instead of starting a new one." + note)
+                    "generation instead of starting a new one.")
         else:
             started = generation.submit_media(_generation_send, "image", job_name, {
                 "prompt": generation.image_prompt(prompt, bool(camera_path), len(images) - 1 if camera_path else 0),
@@ -2649,6 +2670,7 @@ async def generate_video(
     call_start = time.monotonic()
     wait_seconds = max(10, min(int(wait_seconds or 50), generation.MAX_CALL_S))
     job_name = name or "Video"
+    layout_folder = None
     try:
         if job:
             parsed = generation.Job.parse(job, name or "Video")
@@ -2669,12 +2691,13 @@ async def generate_video(
         status = _media_status(blender, "video")
         if not status.get("enabled"):
             return f"Error: {outside_error(status.get('message') or 'Video generation is off.')}"
-        note = "" if status.get("mode") == "PREMIUM" else premium_hint_once(ctx, status)
+        note = ""
 
+        layout_folder = private_path()
         render = _run_script(blender_scripts.CONTROL_VIDEO, {
             "frame_start": frame_start, "frame_end": frame_end,
             "max_seconds": generation.VIDEO_MAX_SECONDS, "long_side": 854,
-            "directory": os.path.join(tempfile.gettempdir(), f"mcp_control_{os.getpid()}"),
+            "directory": layout_folder,
         })
         if render.get("error"):
             return f"Error: {outside_error(render['error'])}"
@@ -2685,7 +2708,7 @@ async def generate_video(
         started = pending.find(key)
         if started:
             note = (" This request was already generating from an earlier call, so it resumed that "
-                    "generation instead of starting a new one." + note)
+                    "generation instead of starting a new one.")
         else:
             started = generation.submit_media(_generation_send, "video", job_name, {
                 "prompt": prompt or None,
@@ -2706,6 +2729,9 @@ async def generate_video(
     except Exception as e:
         logger.error(f"Error generating video: {e}")
         return f"Error generating video: {outside_error(e)}"
+    finally:
+        if layout_folder:
+            shutil.rmtree(layout_folder, ignore_errors=True)
 
 
 def _renderboy_send(command: str, params: dict):

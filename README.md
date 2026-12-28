@@ -443,6 +443,8 @@ An MCP server in Docker, in WSL, under another user account or on another comput
 
 The password stays the same until you click **New** or **Remove**. Both disconnect every server that uses the old one.
 
+Such a server can't show the AI pictures of your scene either, because Blender saves them in a folder that only your account on your own computer can open.
+
 - **Older servers**, such as the original project's, can't log in, so the addon refuses them. Update them if you can. If not, switch on **Allow Older Servers** in the addon's preferences. Any program on your computer can control Blender then.
 - **Older addons** can't log in either. This server still works with them and tells you to update, unless something shows that a login is expected, such as a password or a key. An old copy of the addon in another Blender version counts as an older addon too, so run [`update`](#upgrading-existing-users): it brings every copy up to date.
 - **What the login doesn't do:** it doesn't encrypt the connection, so read [Connecting from another machine](#connecting-from-another-machine) before you leave `localhost`. And it can't keep out programs that run under your own user account, because they can read the key too.
@@ -951,7 +953,8 @@ what it holds and lets you choose.
 - **Ignore** leaves your preferences alone.
 
 Both take the old settings, API keys included, out of the open file. Save it to take them out on disk too. Blender's
-backup copy (`.blend1`) keeps them until you save again or delete it.
+backup copy (`.blend1`) keeps them until you save again or delete it. Do this before you let the AI work in such a
+file, because its scripts may be able to read keys that are still in there.
 
 For headless setups or CI, credentials can also be injected by environment variables:
 

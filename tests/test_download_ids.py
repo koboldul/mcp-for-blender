@@ -60,6 +60,43 @@ def test_a_hyper3d_id_stays_one_part_of_the_address(monkeypatch):
     assert asked == ["https://queue.fal.run/fal-ai/hyper3d/requests/..%2Fme%3Fa%23b/status"]
 
 
+@pytest.mark.parametrize("named", [
+    {"role": "../../outside", "format": "glb"}, {"role": "{folder}/outside", "format": "glb"},
+    {"role": "..\\..\\outside", "format": "glb"}, {"role": "model", "format": "/../../outside"},
+    {"role": "../..", "format": "/.."}, {"file_name": "..", "role": "../outside"}, {"file_name": "../../outside.glb"}, {},
+])
+def test_what_premium_calls_a_file_leads_to_no_other_folder(monkeypatch, tmp_path, named):
+    addon, _bpy, _prefs = _load_addon(monkeypatch)
+    folder = tmp_path / "a" / "download"
+    folder.mkdir(parents=True)
+    named = {key: value.format(folder=tmp_path) for key, value in named.items()}
+    addon.requests.get = lambda url, **_options: types.SimpleNamespace(
+        raise_for_status=lambda: None, iter_content=lambda chunk_size: [b"glTF"])
+    files = [{"role": "model", "format": "glb", "url": "https://files.example/1"}, {**named, "url": "https://files.example/2"}]
+    addon._download_model_files(files, str(folder))
+    saved = [path for path in tmp_path.rglob("*") if path.is_file()]
+    assert len(saved) == 2 and {path.parent for path in saved} == {folder}
+    assert all("\\" not in path.name for path in saved)
+
+
+@pytest.mark.parametrize("names, tells_a_from_big_a", [
+    (("2_chair.glb", "chair.glb", "chair.glb"), True), (("Chair.glb", "chair.glb"), False),
+])
+def test_downloaded_files_with_the_same_name_do_not_replace_each_other(monkeypatch, tmp_path, names, tells_a_from_big_a):
+    addon, _bpy, _prefs = _load_addon(monkeypatch)
+    if not tells_a_from_big_a:  # as on Windows and macOS
+        monkeypatch.setattr(addon.osp, "lexists", lambda path: path.lower() in {
+            str(file).lower() for file in tmp_path.iterdir()})
+    addon.requests.get = lambda url, **_options: types.SimpleNamespace(
+        raise_for_status=lambda: None, iter_content=lambda chunk_size: [url.encode()])
+    urls = [f"https://files.example/{number}" for number in range(len(names))]
+    path, _format = addon._download_model_files(
+        [{"role": "model", "file_name": name, "url": url} for name, url in zip(names, urls)], str(tmp_path))
+    assert open(path).read() == urls[0]
+    assert sorted(file.read_text() for file in tmp_path.iterdir()) == urls
+    assert tells_a_from_big_a or len({file.name.lower() for file in tmp_path.iterdir()}) == len(names)
+
+
 SERVICES = {
     "use_hyper3d": True, "hyper3d_api_key": "key", "hyper3d_mode": "FAL_AI", "polypizza_api_key": "key",
     "tripo_api_key": "key", "meshy_api_key": "key", "fal_api_key": "key",

@@ -36,6 +36,32 @@ def parse_result(output: str) -> dict:
     raise ValueError("Blender script finished without a result")
 
 
+# A folder that only the user can open: Blender's own temporary one, which it deletes when it closes.
+TEMP_FOLDER = r'''
+import bpy, os, stat, tempfile
+if os.name == "nt":  # everyone has a temporary folder of their own there
+    return {"folder": bpy.app.tempdir}
+# The system may have tidied up Blender's own, and somebody else taken its name. Or it is on a drive
+# that has no permissions. The other one is also where results of unsaved projects go.
+for folder in (bpy.app.tempdir.rstrip("/"), os.path.join(tempfile.gettempdir(), f"mcp-for-blender-{os.getuid()}")):
+    try:
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        found = os.lstat(folder)
+    except OSError:
+        continue
+    if stat.S_ISDIR(found.st_mode) and found.st_uid == os.getuid() and not found.st_mode & 0o077:
+        return {"folder": folder}
+raise RuntimeError("Blender has no temporary folder that only this user can open")
+'''
+
+# For a file there that the server can't read.
+FILE_DIGEST = r'''
+import hashlib
+with open(ARGS["path"], "rb") as f:
+    return {"digest": hashlib.sha256(f.read()).hexdigest()}
+'''
+
+
 # One line per object, carrying only the fields the caller asked for, so the
 # default listing stays a few tokens per object. Dimensions come from the
 # evaluated world bounding box, which is what matters for placement (modifiers
