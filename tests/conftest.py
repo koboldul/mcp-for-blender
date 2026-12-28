@@ -8,6 +8,7 @@ from __future__ import annotations
 import atexit
 import os
 import shutil
+import struct
 import tempfile
 import types
 from pathlib import Path
@@ -26,6 +27,18 @@ for _variable in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "APPDATA", "BLENDER_MCP_TO
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ROOT_ADDON = REPO_ROOT / "addon.py"
+
+
+def glb(gltf: bytes) -> bytes:
+    """A GLB file with this glTF text and four bytes of data."""
+    gltf += b" " * (-len(gltf) % 4)
+    parts = struct.pack("<I4s", len(gltf), b"JSON") + gltf + struct.pack("<I4s", 4, b"BIN\0") + b"\xff" * 4
+    return b"glTF" + struct.pack("<II", 2, 12 + len(parts)) + parts
+
+
+# The smallest real models. The add-on reads what a download names before it imports it.
+SMALL_GLTF = b'{"asset": {"version": "2.0"}}'
+SMALL_GLB = glb(SMALL_GLTF)
 
 
 def addon_preferences(prefs):

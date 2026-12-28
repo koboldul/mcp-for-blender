@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 import math
+import ntpath
 import re
 import secrets
 import textwrap
@@ -28,7 +29,7 @@ from datetime import datetime
 import hashlib, hmac, base64
 import os.path as osp
 from collections import deque
-from urllib.parse import quote, urlencode, urlparse, urlunparse, parse_qsl
+from urllib.parse import quote, unquote, urlencode, urlparse, urlunparse, parse_qsl
 from contextlib import contextmanager, redirect_stdout, suppress
 from bpy.app.handlers import persistent
 
@@ -167,6 +168,111 @@ def web_link(url):
     """`url` if it is a web page, else "". Blender opens a link the way the system opens a file, so
     one from an online service could start a program."""
     return url if re.fullmatch(r"https?://[!-~]+", str(url or ""), re.IGNORECASE) else ""
+
+#endregion
+
+#region Downloaded models
+# A model can name other files, such as its textures, and Blender opens whatever it names. On
+# Windows, opening a file on a network share sends the user's login there. So a model from an
+# online service may only name files that came with it. This can't be checked for .blend files:
+# only Blender can read those, and it opens what they name while it does.
+
+# The statements of an OBJ file that name a material file (MTL), and those of one that name a texture.
+OBJ_MATERIALS = re.compile(rb"(?:\A|[\0- ])mtllib([^\n]*)")
+MTL_TEXTURE = re.compile(rb"(?:\A|[\0- ])(?:map_|refl|bump|disp|decal|norm)([^\n]*)", re.IGNORECASE)
+# A text in an FBX file that starts like a network address. Paths on a disk are normal there: the
+# computer that made the file leaves its own.
+FBX_NETWORK_NAME = re.compile(rb"S..\0\0[\\/]{2,}[^\0- ]", re.DOTALL)
+
+
+def _refuse_model(name):
+    raise Refused(f"The model names a file outside its own folder, {name[:100]!r}, so it wasn't imported.")
+
+
+def _leads_outside(name, folder=""):
+    """Whether a file name leads out of the download, read the way Windows does, which takes both
+    kinds of slash. `folder` is where the file that holds the name is, inside the download."""
+    path = ntpath.normpath(ntpath.join(folder, name))
+    return path.split("\\")[0] in ("", "..") or bool(ntpath.splitdrive(path)[0])
+
+
+def check_gltf(path):
+    """Raise Refused if a GLB or glTF file names a file outside its folder."""
+    with open(path, "rb") as file:
+        start = file.read(20)
+        if start[:4] == b"glTF":  # a GLB: these 20 bytes end with the length and kind of its JSON
+            text = file.read(int.from_bytes(start[12:16], "little"))
+        else:
+            text = start + file.read()
+    try:
+        waiting = [json.loads(str(text, "utf-8"))]
+    except (ValueError, RecursionError):
+        raise Refused("The downloaded file isn't a glTF model, so it wasn't imported.") from None
+    while waiting:
+        item = waiting.pop()
+        if isinstance(item, list):
+            waiting.extend(item)
+        if not isinstance(item, dict):
+            continue
+        waiting.extend(item.values())
+        name = item.get("uri")  # or the data itself, which never looks like a name outside
+        if isinstance(name, str) and _leads_outside(unquote(name)):
+            _refuse_model(unquote(name))
+
+
+def _obj_statements(path, pattern):
+    with open(path, "rb") as file:
+        return pattern.findall(file.read())
+
+
+def _check_obj_names(statement, folder=""):
+    """A name can hold spaces and stand behind options, and Blender's versions differ in what they
+    take for the name. So this looks at every word that one could start with."""
+    text = statement.decode("utf-8", "replace")
+    for reading in (text.replace('"', ""), text.replace('"', " ")):
+        words = re.split(r"[\0- ]+", reading)
+        if re.search(r"[\\/]{2}", reading) or any(_leads_outside(word, folder) for word in words):
+            _refuse_model(text.strip())
+
+
+def check_obj(path):
+    """Raise Refused if an OBJ file, or a material file beside it, names a file outside the folder."""
+    for statement in _obj_statements(path, OBJ_MATERIALS):
+        _check_obj_names(statement)
+        if not re.fullmatch(rb'(.*\.mtl)?["\0- ]*', statement, re.IGNORECASE | re.DOTALL):
+            # Only those are checked below, and Blender would read this one too.
+            raise Refused("The model's materials aren't in an .mtl file, so it wasn't imported.")
+    root = osp.dirname(path)
+    for folder, _folders, names in os.walk(root):
+        for name in names:
+            if ".mtl" not in name.lower():
+                continue
+            for statement in _obj_statements(osp.join(folder, name), MTL_TEXTURE):
+                _check_obj_names(statement, osp.relpath(folder, root))
+
+
+def check_fbx(path):
+    with open(path, "rb") as file:
+        if FBX_NETWORK_NAME.search(file.read()):
+            raise Refused("The model names a file on a network share, so it wasn't imported.")
+
+
+def import_gltf(path):
+    check_gltf(path)
+    bpy.ops.import_scene.gltf(filepath=path)
+
+
+def import_obj(path):
+    check_obj(path)
+    if bpy.app.version >= (4, 0, 0):
+        bpy.ops.wm.obj_import(filepath=path)
+    else:
+        bpy.ops.import_scene.obj(filepath=path)
+
+
+def import_fbx(path):
+    check_fbx(path)
+    bpy.ops.import_scene.fbx(filepath=path)
 
 #endregion
 
@@ -4199,7 +4305,7 @@ class BlenderMCPServer:
                     raise RuntimeError("written by Blender %d.%d" % written_by)
                 collections = self._polyhaven_append_blend(main_file_path, asset_id)
             else:
-                bpy.ops.import_scene.gltf(filepath=main_file_path)
+                import_gltf(main_file_path)
         except Exception as blend_error:
             if file_format != "blend":
                 traceback.print_exc()
@@ -4224,7 +4330,7 @@ class BlenderMCPServer:
                     files_data, resolution, POLYHAVEN_MODEL_FALLBACK_FORMAT, dest_dir)
                 if not fallback_path:
                     raise RuntimeError(f"no {resolution} glTF is published for it")
-                bpy.ops.import_scene.gltf(filepath=fallback_path)
+                import_gltf(fallback_path)
             except Exception as e:
                 traceback.print_exc()
                 shutil.rmtree(dest_dir, ignore_errors=True)
@@ -4625,7 +4731,7 @@ class BlenderMCPServer:
         existing_objects = set(bpy.data.objects)
 
         # Import the GLB file
-        bpy.ops.import_scene.gltf(filepath=filepath)
+        import_gltf(filepath)
 
         # Ensure the context is updated
         bpy.context.view_layer.update()
@@ -4765,6 +4871,9 @@ class BlenderMCPServer:
             }
         except Exception as e:
             return {"succeed": False, "error": str(e)}
+        finally:
+            with suppress(OSError):
+                os.unlink(temp_file.name)
 
     def import_generated_asset_fal_ai(self, request_id: str, name: str):
         """Fetch the generated asset, import into blender"""
@@ -4826,6 +4935,9 @@ class BlenderMCPServer:
             }
         except Exception as e:
             return {"succeed": False, "error": str(e)}
+        finally:
+            with suppress(OSError):
+                os.unlink(temp_file.name)
     #endregion
  
     #region Sketchfab API
@@ -5055,6 +5167,7 @@ class BlenderMCPServer:
         - normalize_size: If True, scale the model so its largest dimension equals target_size
         - target_size: The target size in Blender units (meters) for the largest dimension
         """
+        temp_dir = None
         try:
             api_key = self._get_sketchfab_api_key()
             if not api_key:
@@ -5125,14 +5238,10 @@ class BlenderMCPServer:
 
                     # Ensure the normalized path doesn't escape the target directory
                     if not abs_target_path.startswith(abs_temp_dir):
-                        with suppress(Exception):
-                            shutil.rmtree(temp_dir)
                         return {"error": "Security issue: Zip contains files with path traversal attempt"}
 
                     # Additional explicit check for directory traversal
                     if ".." in file_path:
-                        with suppress(Exception):
-                            shutil.rmtree(temp_dir)
                         return {"error": "Security issue: Zip contains files with directory traversal sequence"}
 
                 # If all files passed security checks, extract them
@@ -5142,22 +5251,16 @@ class BlenderMCPServer:
             gltf_files = [f for f in os.listdir(temp_dir) if f.endswith('.gltf') or f.endswith('.glb')]
 
             if not gltf_files:
-                with suppress(Exception):
-                    shutil.rmtree(temp_dir)
                 return {"error": "No glTF file found in the downloaded model"}
 
             main_file = os.path.join(temp_dir, gltf_files[0])
 
             # Import the model
-            bpy.ops.import_scene.gltf(filepath=main_file)
+            import_gltf(main_file)
 
             # Get the imported objects
             imported_objects = list(bpy.context.selected_objects)
             imported_object_names = [obj.name for obj in imported_objects]
-
-            # Clean up temporary files
-            with suppress(Exception):
-                shutil.rmtree(temp_dir)
 
             # Find root objects (objects without parents in the imported set)
             root_objects = [obj for obj in imported_objects if obj.parent is None]
@@ -5269,6 +5372,9 @@ class BlenderMCPServer:
             import traceback
             traceback.print_exc()
             return {"error": f"Failed to download model: {str(e)}"}
+        finally:
+            if temp_dir:
+                shutil.rmtree(temp_dir, ignore_errors=True)
     #endregion
 
     #region Poly Pizza API
@@ -5453,7 +5559,7 @@ class BlenderMCPServer:
             with open(glb_path, "wb") as f:
                 f.write(file_response.content)
 
-            bpy.ops.import_scene.gltf(filepath=glb_path)
+            import_gltf(glb_path)
 
             # Get the imported objects
             imported_objects = list(bpy.context.selected_objects)
@@ -5866,18 +5972,23 @@ class BlenderMCPServer:
                     "error": f"Generation failed: {response.text}"
                 }
         
-            # Decode base64 and save to temporary file
-            with tempfile.NamedTemporaryFile(delete=False, suffix=".glb") as temp_file:
-                temp_file.write(response.content)
-                temp_file_name = temp_file.name
+            temp_file = tempfile.NamedTemporaryFile(delete=False, suffix=".glb")
 
             # Import the GLB file in the main thread
             def import_handler():
-                bpy.ops.import_scene.gltf(filepath=temp_file_name)
+                try:
+                    import_gltf(temp_file.name)
+                finally:
+                    os.unlink(temp_file.name)
+
+            try:
+                with temp_file:
+                    temp_file.write(response.content)
+                check_gltf(temp_file.name)  # already here, so that a refusal reaches the user
+                bpy.app.timers.register(import_handler)
+            except BaseException:
                 os.unlink(temp_file.name)
-                return None
-            
-            bpy.app.timers.register(import_handler)
+                raise
 
             return {
                 "status": "DONE",
@@ -5954,7 +6065,7 @@ class BlenderMCPServer:
             with open(glb_path, "wb") as f:
                 for chunk in glb_response.iter_content(chunk_size=8192):
                     f.write(chunk)
-            bpy.ops.import_scene.gltf(filepath=glb_path)
+            import_gltf(glb_path)
             imported_objs = [obj for obj in bpy.context.selected_objects if obj.type == 'MESH']
             if not imported_objs:
                 return {"succeed": False, "error": "No mesh objects imported from GLB"}
@@ -6022,10 +6133,7 @@ class BlenderMCPServer:
                     obj_file_path = osp.join(temp_dir, file)
             if not osp.exists(obj_file_path):
                 return {"succeed": False, "error": "OBJ file not found after extraction"}
-            if bpy.app.version>=(4, 0, 0):
-                bpy.ops.wm.obj_import(filepath=obj_file_path)
-            else:
-                bpy.ops.import_scene.obj(filepath=obj_file_path)
+            import_obj(obj_file_path)
             imported_objs = [obj for obj in bpy.context.selected_objects if obj.type == 'MESH']
             if not imported_objs:
                 return {"succeed": False, "error": "No mesh objects imported"}
@@ -6481,7 +6589,7 @@ class BlenderMCPServer:
         kinds = ("objects", "meshes", "materials", "images")
         before = {kind: set(getattr(bpy.data, kind)) for kind in kinds}
         try:
-            bpy.ops.import_scene.fbx(filepath=filepath)
+            import_fbx(filepath)
             # The textures are embedded and come in packed. Pack any that came
             # from the download folder anyway: it is deleted after import.
             for image in set(bpy.data.images) - before["images"]:
@@ -7427,12 +7535,9 @@ def _import_mesh_file(path, fmt, name):
     existing_objects = set(bpy.data.objects)
     existing_images = set(bpy.data.images)
     if fmt == "obj":
-        if bpy.app.version >= (4, 0, 0):
-            bpy.ops.wm.obj_import(filepath=path)
-        else:
-            bpy.ops.import_scene.obj(filepath=path)
+        import_obj(path)
     else:
-        bpy.ops.import_scene.gltf(filepath=path)
+        import_gltf(path)
     # The download folder is deleted after import, so embed any texture the
     # OBJ importer loaded from it. glTF textures are packed already.
     for image in set(bpy.data.images) - existing_images:
@@ -7586,7 +7691,7 @@ def import_rigged_glb(path, original):
     footprint, turned and placed like it, in its collections. The original is
     hidden, not deleted. Returns the reply rig_model relays."""
     before = set(bpy.data.objects)
-    bpy.ops.import_scene.gltf(filepath=path)
+    import_gltf(path)
     added = [obj for obj in bpy.data.objects if obj not in before]
     # The importer also makes bone display shapes, kept out of the scene in
     # its glTF_not_exported collection. They stay there, unfitted.

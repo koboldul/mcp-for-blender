@@ -23,7 +23,7 @@ import types
 
 import pytest
 
-from conftest import ROOT_ADDON as ADDON, addon_preferences
+from conftest import ROOT_ADDON as ADDON, SMALL_GLTF, addon_preferences
 
 
 # --- a fake Blender good enough to inspect a node tree -----------------------
@@ -600,7 +600,7 @@ MODEL_FILES = {
 FUTURE_MODEL_FILES = {
     "blend": {"1k": {"blend": _file(f"{CDN}/Models/blend/1k/future.blend",
                                     _blend_bytes(BLEND_HEADER_500))}},
-    "gltf": {"1k": {"gltf": _file(f"{CDN}/Models/gltf/1k/future.gltf", b"future-gltf-bytes")}},
+    "gltf": {"1k": {"gltf": _file(f"{CDN}/Models/gltf/1k/future.gltf", SMALL_GLTF)}},
 }
 
 # The same, for the one published model that has no glTF at all.

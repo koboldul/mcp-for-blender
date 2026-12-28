@@ -5,7 +5,7 @@ import sys
 import types
 import zipfile
 
-from conftest import ROOT_ADDON as ADDON, addon_preferences
+from conftest import ROOT_ADDON as ADDON, SMALL_GLB, addon_preferences
 
 
 def _install_bpy_stubs(monkeypatch, prefs):
@@ -110,7 +110,7 @@ def test_hunyuan_import_prefers_glb_urls(monkeypatch):
     monkeypatch.setattr(
         addon.requests,
         "get",
-        lambda *_args, **_kwargs: _FakeResponse(b"glb-bytes"),
+        lambda *_args, **_kwargs: _FakeResponse(SMALL_GLB),
         raising=False,
     )
     monkeypatch.setattr(server, "_get_aabb", lambda _obj: [0, 0, 0, 1, 1, 1])

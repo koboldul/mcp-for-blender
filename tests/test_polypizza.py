@@ -12,7 +12,7 @@ import importlib.util
 import sys
 import types
 
-from conftest import ROOT_ADDON as ADDON, addon_preferences
+from conftest import ROOT_ADDON as ADDON, SMALL_GLB, addon_preferences
 
 API_KEY = "test-key-not-a-real-one"
 
@@ -444,7 +444,7 @@ def test_api_key_is_never_sent_to_the_cdn(monkeypatch):
         addon,
         [
             FakeResponse(payload=CHAIR),
-            FakeResponse(status_code=200, content=b"glTF" + b"\x00" * 64),
+            FakeResponse(status_code=200, content=SMALL_GLB),
         ],
     )
 
@@ -471,7 +471,7 @@ def test_attribution_is_written_onto_the_imported_object(monkeypatch):
         addon,
         [
             FakeResponse(payload=CHAIR),
-            FakeResponse(status_code=200, content=b"glTF" + b"\x00" * 64),
+            FakeResponse(status_code=200, content=SMALL_GLB),
         ],
     )
 
